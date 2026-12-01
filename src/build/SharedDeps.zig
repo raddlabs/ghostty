@@ -224,8 +224,14 @@ pub fn add(
     // POSIX C imports that are used throughout Ghostty on a general basis.
     // (note: errno is C stdlib but we just include it here because that's
     // where it's generally included otherwise)
+    // The Windows CRT has no pwd.h or unistd.h. Callers that need them
+    // are compiled out on Windows.
     try translate_c.addImportToModule(b, "posix_c", step.root_module, .{
-        .source = .{ .includes = .{ .files = &.{
+        .source = .{ .includes = .{ .files = if (target.result.os.tag == .windows) &.{
+            .{ .path = "errno.h" },
+            .{ .path = "signal.h" },
+            .{ .path = "sys/types.h" },
+        } else &.{
             .{ .path = "errno.h" },
             .{ .path = "pwd.h" },
             .{ .path = "signal.h" },
@@ -659,6 +665,23 @@ pub fn add(
                 .{ .root_source_file = nf_symbols.path("SymbolsNerdFont-Regular.ttf") },
             );
         }
+    }
+
+    // Windows libghostty renders with OpenGL through WGL, so the library
+    // itself needs glad and the system GL/windowing libraries. (On other
+    // platforms the library uses Metal, and exes get glad below.)
+    if (step.kind == .lib and
+        target.result.os.tag == .windows and
+        self.config.renderer == .opengl)
+    {
+        step.root_module.addIncludePath(b.path("vendor/glad/include/"));
+        step.root_module.addCSourceFile(.{
+            .file = b.path("vendor/glad/src/gl.c"),
+            .flags = &.{},
+        });
+        step.root_module.linkSystemLibrary("opengl32", .{});
+        step.root_module.linkSystemLibrary("gdi32", .{});
+        step.root_module.linkSystemLibrary("user32", .{});
     }
 
     // If we're building an exe then we have additional dependencies.

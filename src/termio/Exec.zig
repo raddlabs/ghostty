@@ -123,8 +123,8 @@ pub fn threadEnter(
     // Create our pipe that we'll use to kill our read thread.
     // pipe[0] is the read end, pipe[1] is the write end.
     const pipe = try internal_os.pipe();
-    errdefer _ = posix.system.close(pipe[0]);
-    errdefer _ = posix.system.close(pipe[1]);
+    errdefer closePipeFd(pipe[0]);
+    errdefer closePipeFd(pipe[1]);
 
     // Setup our stream so that we can write.
     var stream = xev.Stream.initFd(pty_fds.write);
@@ -193,6 +193,32 @@ pub fn threadEnter(
     }
 }
 
+/// Close one end of the read thread quit pipe. On Windows the pipe is a
+/// pair of HANDLEs from CreatePipe, not CRT file descriptors.
+fn closePipeFd(fd: posix.fd_t) void {
+    if (comptime builtin.target.os.tag == .windows) {
+        _ = windows.exp.kernel32.CloseHandle(fd);
+    } else {
+        _ = posix.system.close(fd);
+    }
+}
+
+/// Write a single byte to the read thread quit pipe, returning a POSIX
+/// errno so callers can handle both platforms the same way.
+fn writeQuitPipe(fd: posix.fd_t) posix.E {
+    if (comptime builtin.target.os.tag == .windows) {
+        var written: windows.DWORD = 0;
+        if (windows.exp.kernel32.WriteFile(fd, "x", 1, &written, null) != windows.FALSE)
+            return .SUCCESS;
+        return switch (windows.GetLastError()) {
+            .BROKEN_PIPE, .NO_DATA => .PIPE,
+            else => .IO,
+        };
+    }
+
+    return posix.errno(posix.system.write(fd, "x", 1));
+}
+
 pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
     assert(td.backend == .exec);
     const exec = &td.backend.exec;
@@ -203,7 +229,7 @@ pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
     // Quit our read thread after exiting the subprocess so that
     // we don't get stuck waiting for data to stop flowing if it is
     // a particularly noisy process.
-    switch (posix.errno(posix.system.write(exec.read_thread_pipe, "x", 1))) {
+    switch (writeQuitPipe(exec.read_thread_pipe)) {
         .SUCCESS => {},
 
         // EPIPE means that our read thread is closed already, which is
@@ -547,7 +573,7 @@ pub const ThreadData = struct {
     termios_mode: ptypkg.Mode = .{},
 
     pub fn deinit(self: *ThreadData, alloc: Allocator) void {
-        _ = posix.system.close(self.read_thread_pipe);
+        closePipeFd(self.read_thread_pipe);
 
         // Clear our write pool. We know we aren't ever going to do
         // any more IO since we stop our data stream below so we can just
@@ -1777,7 +1803,7 @@ pub const ReadThread = struct {
 
     fn threadMainWindows(fd: posix.fd_t, io: *termio.Termio, quit: posix.fd_t) void {
         // Always close our end of the pipe when we exit.
-        defer _ = posix.system.close(quit);
+        defer closePipeFd(quit);
 
         // Setup our crash metadata
         crash.sentry.thread_state = .{
@@ -2000,11 +2026,11 @@ fn execCommand(
                             try alloc.dupe(u8, v)
                     else
                         try alloc.dupe(u8, v);
-                    try args.append(alloc, try alloc.dupeSentinel(u8, argv0), 0);
+                    try args.append(alloc, try alloc.dupeSentinel(u8, argv0, 0));
                 } else {
                     var it = std.mem.tokenizeAny(u8, v, " \t");
                     while (it.next()) |tok| {
-                        try args.append(alloc, try alloc.dupeSentinel(u8, tok), 0);
+                        try args.append(alloc, try alloc.dupeSentinel(u8, tok, 0));
                     }
                 }
                 break :shell try args.toOwnedSlice(alloc);

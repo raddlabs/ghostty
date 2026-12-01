@@ -47,51 +47,112 @@ blending: configpkg.Config.AlphaBlending,
 /// The shared render device.
 device: *const Device,
 
-egl_context: *gl.egl.Context,
+/// The surface-scoped GL context. Contexts are surface-scoped because a
+/// context can only be current on one thread at a time.
+context: Context,
+
+/// The platform GL context: WGL on Windows, EGL everywhere else. This is
+/// the only place the renderer touches the context API directly.
+pub const Context = if (Device.is_wgl) WglContext else EglContext;
+
+const EglContext = struct {
+    egl_context: *egl.Context,
+
+    fn create(device: *const Device) !EglContext {
+        // Bind to OpenGL API explicitly before we create the context,
+        // as otherwise it might fallback to OpenGL ES
+        try egl.bindApi(egl.c.EGL_OPENGL_API);
+
+        const context = egl.Context.create(device.display, device.config, null, &.{
+            egl.c.EGL_CONTEXT_MAJOR_VERSION,       MIN_VERSION_MAJOR,
+            egl.c.EGL_CONTEXT_MINOR_VERSION,       MIN_VERSION_MINOR,
+            egl.c.EGL_CONTEXT_OPENGL_PROFILE_MASK, egl.c.EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+        }) catch |err| {
+            log.warn("failed to create EGL context err={}", .{err});
+            return err;
+        };
+        return .{ .egl_context = context };
+    }
+
+    fn destroy(self: EglContext, device: *const Device) void {
+        self.egl_context.destroy(device.display) catch {};
+    }
+
+    fn makeCurrent(self: EglContext, device: *const Device) !void {
+        device.display.makeCurrent(null, null, self.egl_context) catch |err| {
+            log.warn("failed to make EGL context current err={}", .{err});
+            return err;
+        };
+    }
+
+    fn releaseCurrent(_: EglContext, device: *const Device) void {
+        device.display.releaseCurrent();
+    }
+
+    fn loadGlad() !void {
+        try prepareContext(&gl.egl.getProcAddress);
+    }
+};
+
+const WglContext = struct {
+    wgl_context: gl.wgl.Context,
+
+    fn create(_: *const Device) !WglContext {
+        const context = gl.wgl.Context.create(
+            MIN_VERSION_MAJOR,
+            MIN_VERSION_MINOR,
+        ) catch |err| {
+            log.warn("failed to create WGL context err={}", .{err});
+            return err;
+        };
+        return .{ .wgl_context = context };
+    }
+
+    fn destroy(self: WglContext, _: *const Device) void {
+        self.wgl_context.destroy();
+    }
+
+    fn makeCurrent(self: WglContext, _: *const Device) !void {
+        try self.wgl_context.makeCurrent();
+    }
+
+    fn releaseCurrent(_: WglContext, _: *const Device) void {
+        gl.wgl.releaseCurrent();
+    }
+
+    fn loadGlad() !void {
+        // glad's built-in loader opens opengl32.dll and resolves each
+        // function through wglGetProcAddress, falling back to
+        // GetProcAddress for the GL 1.1 functions WGL does not return.
+        try prepareContext(null);
+    }
+};
 
 pub fn init(
     alloc: Allocator,
     device: *const Device,
     opts: rendererpkg.Options,
 ) !OpenGL {
-    const display = device.display;
+    const context: Context = try .create(device);
+    errdefer context.destroy(device);
 
-    // Bind to OpenGL API explicitly before we create the context,
-    // as otherwise it might fallback to OpenGL ES
-    try egl.bindApi(egl.c.EGL_OPENGL_API);
-
-    // Create our context. Contexts are surface-scoped because a
-    // context can only be current on one thread at a time.
-    const context = egl.Context.create(display, device.config, null, &.{
-        egl.c.EGL_CONTEXT_MAJOR_VERSION,       MIN_VERSION_MAJOR,
-        egl.c.EGL_CONTEXT_MINOR_VERSION,       MIN_VERSION_MINOR,
-        egl.c.EGL_CONTEXT_OPENGL_PROFILE_MASK, egl.c.EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
-    }) catch |err| {
-        log.warn("failed to create EGL context err={}", .{err});
-        return err;
-    };
-    errdefer context.destroy(display) catch {};
-
-    display.makeCurrent(null, null, context) catch |err| {
-        log.warn("failed to make EGL context current err={}", .{err});
-        return err;
-    };
+    try context.makeCurrent(device);
 
     // Release current so that the main thread
     // doesn't hold onto the GL context forever.
-    defer display.releaseCurrent();
+    defer context.releaseCurrent(device);
 
     return .{
         .alloc = alloc,
         .blending = opts.config.blending,
         .device = device,
-        .egl_context = context,
+        .context = context,
     };
 }
 
 pub fn deinit(self: *OpenGL) void {
-    self.device.display.releaseCurrent();
-    self.egl_context.destroy(self.device.display) catch {};
+    self.context.releaseCurrent(self.device);
+    self.context.destroy(self.device);
     self.* = undefined;
 }
 
@@ -200,16 +261,16 @@ fn prepareContext(getProcAddress: anytype) !void {
 /// function pointers so all subsequent GL work on this thread is valid.
 pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
     _ = surface;
-    try self.device.display.makeCurrent(null, null, self.egl_context);
+    try self.context.makeCurrent(self.device);
     // Load our function pointers for this thread's threadlocal.
-    try prepareContext(&gl.egl.getProcAddress);
+    try Context.loadGlad();
 }
 
 /// Callback called by renderer.Thread when it exits. Called on the render
 /// thread; unbinds the context from this thread so it can be destroyed on
 /// the main thread.
 pub fn threadExit(self: *OpenGL) void {
-    self.device.display.releaseCurrent();
+    self.context.releaseCurrent(self.device);
     gl.glad.unload();
 }
 
@@ -281,8 +342,9 @@ pub fn present(
 ) !ExportedFrame {
     // We only export DMABUFs when the apprt can present them.
     // Otherwise, use CPU buffers.
-    if (presentation_health == .healthy) {
-        if (target.exportDmabuf(self.device.display, self.egl_context)) |dmabuf| {
+    // DMABUFs are Linux-only, so WGL always uses CPU buffers for now.
+    if (!Device.is_wgl and presentation_health == .healthy) {
+        if (target.exportDmabuf(self.device.display, self.context.egl_context)) |dmabuf| {
             return .{ .dmabuf = dmabuf };
         } else |err| {
             log.warn(
