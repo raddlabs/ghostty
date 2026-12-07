@@ -1,0 +1,68 @@
+# Windows port CI (raddlabs/ghostty fork only).
+#
+# Builds libghostty for Windows and the WinUI host app, then runs the
+# headless C smoke test against Mesa's llvmpipe software OpenGL because
+# hosted runners have no GPU.
+name: Windows
+
+on:
+  push:
+    branches: [windows-port]
+  pull_request:
+    branches: [windows-port]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.repository == 'raddlabs/ghostty'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        optimize: [Debug, ReleaseFast]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build libghostty
+        run: zig build -Doptimize=${{ matrix.optimize }}
+
+      - name: Fetch Mesa llvmpipe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R pal1000/mesa-dist-win --pattern '*release-msvc.7z' -D mesa
+          7z x (Get-ChildItem mesa/*.7z).FullName -omesa/x -y | Out-Null
+
+      - name: Smoke test
+        shell: pwsh
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $dir = "example/c-embedded-windows"
+          zig cc -O1 -o "$dir/smoke.exe" "$dir/smoke.c" -Iinclude
+          Copy-Item zig-out/lib/ghostty-internal.dll $dir
+          Copy-Item mesa/x/x64/*.dll $dir
+          & "$dir/smoke.exe" "$dir/ghostty-internal.dll"
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content "$env:LOCALAPPDATA/ghostty/logs/ghostty.log" -Tail 100
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libghostty-windows-${{ matrix.optimize }}
+          path: |
+            zig-out/lib/ghostty-internal.dll
+            zig-out/lib/ghostty-internal.pdb
+            zig-out/include/ghostty.h
+            zig-out/share

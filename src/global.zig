@@ -66,14 +66,12 @@ pub fn init(opts: InitOpts) !void {
         },
         .args = switch (opts) {
             .main, .tool => |m| m.args,
-            // TODO: Using the C API from Windows is unsupported at this time.
-            //
-            // When do we plan on supporting Windows, it's recommended to
-            // ensure that the C API can take a UNICODE_STRING (aka []16, a
-            // WTF-16 string) so that it can just be passed into
-            // std.process.Args.Vector directly.
+            // On Windows, std.process.Args is a WTF-16 command line, so we
+            // rebuild one from the UTF-8 argv the host passed. We do not use
+            // GetCommandLineW because that is the host exe's command line,
+            // which may contain arguments meant for the host, not Ghostty.
             .c => |c| .{ .vector = if (builtin.target.os.tag == .windows)
-                return error.UnsupportedOSForCApi
+                try windowsCommandLine(c.argc, c.argv)
             else
                 c.argv[0..c.argc] },
         },
@@ -242,6 +240,11 @@ pub fn deinit() void {
 
     // Release our I/O instance
     self.io_impl.deinit();
+
+    if (windows_cmd_line) |cmd| {
+        std.heap.page_allocator.free(cmd);
+        windows_cmd_line = null;
+    }
 
     if (self.gpa) |*value| {
         // We want to ensure that we deinit the GPA because this is
@@ -444,3 +447,83 @@ pub const ResourceLimits = struct {
         if (self.nofile) |lim| internal_os.restoreMaxFiles(lim);
     }
 };
+
+/// The WTF-16 command line built for the C API on Windows. See
+/// `windowsCommandLine`. Freed in `deinit`.
+var windows_cmd_line: ?[]u16 = null;
+
+/// Build a WTF-16 command line from a C argv (UTF-8) using the quoting
+/// rules that `std.process.Args.Iterator` (and CommandLineToArgvW) parse.
+fn windowsCommandLine(argc: usize, argv: [*][*:0]u8) ![]const u16 {
+    const pa = std.heap.page_allocator;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(pa);
+
+    for (argv[0..argc], 0..) |arg_ptr, i| {
+        const arg = std.mem.sliceTo(arg_ptr, 0);
+        if (i > 0) try buf.append(pa, ' ');
+
+        // argv[0] is parsed specially: quotes toggle and backslashes are
+        // literal. Program paths can't contain quotes, so just wrap it.
+        if (i == 0) {
+            try buf.append(pa, '"');
+            for (arg) |ch| if (ch != '"') try buf.append(pa, ch);
+            try buf.append(pa, '"');
+            continue;
+        }
+
+        const needs_quotes = arg.len == 0 or
+            std.mem.indexOfAny(u8, arg, " \t\"") != null;
+        if (!needs_quotes) {
+            try buf.appendSlice(pa, arg);
+            continue;
+        }
+
+        try buf.append(pa, '"');
+        var backslashes: usize = 0;
+        for (arg) |ch| {
+            if (ch == '\\') {
+                backslashes += 1;
+                continue;
+            }
+            if (ch == '"') {
+                // Double the backslashes preceding a quote, then escape it.
+                try buf.appendNTimes(pa, '\\', backslashes * 2 + 1);
+            } else {
+                try buf.appendNTimes(pa, '\\', backslashes);
+            }
+            backslashes = 0;
+            try buf.append(pa, ch);
+        }
+        // Trailing backslashes precede the closing quote, so double them.
+        try buf.appendNTimes(pa, '\\', backslashes * 2);
+        try buf.append(pa, '"');
+    }
+
+    const result = try std.unicode.wtf8ToWtf16LeAlloc(pa, buf.items);
+    windows_cmd_line = result;
+    return result;
+}
+
+test windowsCommandLine {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+    const testing = std.testing;
+    var a0 = "C:\\Program Files\\x.exe".*;
+    var a1 = "--font-size=20".*;
+    var a2 = "a \"b\" c\\".*;
+    var a3 = "".*;
+    var argv = [_][*:0]u8{ &a0, &a1, &a2, &a3 };
+    const cmd = try windowsCommandLine(argv.len, &argv);
+    defer {
+        std.heap.page_allocator.free(windows_cmd_line.?);
+        windows_cmd_line = null;
+    }
+    const test_args: std.process.Args = .{ .vector = cmd };
+    var it = try test_args.iterateAllocator(testing.allocator);
+    defer it.deinit();
+    try testing.expectEqualStrings("C:\\Program Files\\x.exe", it.next().?);
+    try testing.expectEqualStrings("--font-size=20", it.next().?);
+    try testing.expectEqualStrings("a \"b\" c\\", it.next().?);
+    try testing.expectEqualStrings("", it.next().?);
+    try testing.expect(it.next() == null);
+}

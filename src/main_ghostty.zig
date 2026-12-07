@@ -148,6 +148,15 @@ fn logFn(
         );
     }
 
+    // On Windows, libghostty has no console, so log to the debugger and a
+    // log file under %LOCALAPPDATA%\ghostty\logs.
+    windows: {
+        if (comptime builtin.target.os.tag != .windows) break :windows;
+        if (comptime build_config.app_runtime != .none) break :windows;
+        if (comptime builtin.mode != .debug and level == .debug) break :windows;
+        @import("os/windows_log.zig").log(level, scope, format, args);
+    }
+
     stderr: {
         // don't log debug messages to stderr unless we are a debug build
         if (comptime builtin.mode != .debug and level == .debug) break :stderr;

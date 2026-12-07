@@ -383,3 +383,29 @@ pub fn ProcThreadAttributeValue(
         (if (input) PROC_THREAD_ATTRIBUTE_INPUT else 0) |
         (if (additive) PROC_THREAD_ATTRIBUTE_ADDITIVE else 0);
 }
+
+extern "kernel32" fn SearchPathW(
+    lpPath: ?LPCWSTR,
+    lpFileName: LPCWSTR,
+    lpExtension: ?LPCWSTR,
+    nBufferLength: DWORD,
+    lpBuffer: ?[*]u16,
+    lpFilePart: ?*?LPWSTR,
+) callconv(.winapi) DWORD;
+
+/// Returns the default shell command for Windows: PowerShell 7 (`pwsh.exe`)
+/// if it is on the search path, otherwise Windows PowerShell, otherwise
+/// cmd.exe. Bare executable names are returned because `.shell` commands are
+/// split on whitespace and CreateProcessW searches PATH itself.
+pub fn defaultShell() [:0]const u8 {
+    const candidates = .{
+        .{ "pwsh.exe", std.unicode.utf8ToUtf16LeStringLiteral("pwsh.exe") },
+        .{ "powershell.exe", std.unicode.utf8ToUtf16LeStringLiteral("powershell.exe") },
+    };
+    inline for (candidates) |c| {
+        var buf: [1024]u16 = undefined;
+        const n = SearchPathW(null, c[1], null, buf.len, &buf, null);
+        if (n > 0 and n < buf.len) return c[0];
+    }
+    return "cmd.exe";
+}

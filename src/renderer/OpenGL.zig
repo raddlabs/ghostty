@@ -357,7 +357,11 @@ pub fn present(
     return .{ .memory = .{
         .width = @intCast(target.width),
         .height = @intCast(target.height),
-        .pixels = try target.readPixelsAlloc(self.alloc),
+        .pixels = if (comptime Device.is_wgl)
+            try target.readPixelsTopDownBgraAlloc(self.alloc)
+        else
+            try target.readPixelsAlloc(self.alloc),
+        .layout = if (comptime Device.is_wgl) .bgra_top_down else .rgba_bottom_up,
         .alloc = self.alloc,
     } };
 }
@@ -367,17 +371,25 @@ pub const ExportedFrame = union(enum) {
     dmabuf: Dmabuf,
     memory: Memory,
 
-    /// RGBA8 pixel data with premultiplied alpha, tightly packed
-    /// (`width * 4` bytes per row), in CPU memory.
+    /// 8-bit pixel data with premultiplied alpha, tightly packed
+    /// (`width * 4` bytes per row), in CPU memory. See `layout`.
     pub const Memory = struct {
         width: u32,
         height: u32,
         pixels: []u8,
+        layout: Layout = .rgba_bottom_up,
         alloc: Allocator,
 
         pub fn deinit(self: Memory) void {
             self.alloc.free(self.pixels);
         }
+
+        pub const Layout = enum {
+            /// RGBA8, first row is the bottom row (raw glReadPixels).
+            rgba_bottom_up,
+            /// BGRA8, first row is the top row (Windows).
+            bgra_top_down,
+        };
     };
 
     pub fn deinit(self: ExportedFrame) void {

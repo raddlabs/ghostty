@@ -923,6 +923,16 @@ fn queueIo(
 /// is in the middle of animation (such as a resize, etc.) or when
 /// the render timer is managed manually by the apprt.
 pub fn draw(self: *Surface) !void {
+    // On Windows the OpenGL context is only current on the renderer
+    // thread (WGL), so ask the renderer thread to draw immediately
+    // instead of drawing on the caller's thread.
+    if (comptime builtin.os.tag == .windows and
+        Renderer.API == rendererpkg.OpenGL)
+    {
+        try self.renderer_thread.draw_now.notify();
+        return;
+    }
+
     // Renderers are required to support `drawFrame` being called from
     // the main thread, so that they can update contents during resize.
     try self.renderer.drawFrame(true);

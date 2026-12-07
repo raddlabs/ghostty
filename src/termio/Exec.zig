@@ -671,7 +671,17 @@ const Subprocess = struct {
         //
         // For now, we just look up a bundled dir but in the future we should
         // also load the terminfo database and look for it.
-        if (cfg.resources_dir) |base| {
+        if (comptime builtin.target.os.tag == .windows) {
+            // Windows has no terminfo database and ssh.exe forwards TERM to
+            // remote hosts that won't know xterm-ghostty, so default to
+            // xterm-256color unless the user picked a TERM themselves.
+            const term = if (std.mem.eql(u8, cfg.term, "xterm-ghostty"))
+                "xterm-256color"
+            else
+                cfg.term;
+            try env.put("TERM", term);
+            try env.put("COLORTERM", "truecolor");
+        } else if (cfg.resources_dir) |base| {
             try env.put("TERM", cfg.term);
             try env.put("COLORTERM", "truecolor");
 

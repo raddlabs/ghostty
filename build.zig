@@ -300,6 +300,11 @@ pub fn build(b: *std.Build) !void {
             if (config.target.result.os.tag == .windows) {
                 lib_shared.install("ghostty-internal.dll");
                 lib_static.install("ghostty-internal-static.lib");
+
+                // Windows hosts ship share/ next to their exe, so install
+                // resources (shell integration, themes, terminfo) too.
+                if (resources) |v| v.install();
+                if (i18n) |v| v.install();
             } else {
                 lib_shared.install("ghostty-internal.so");
                 lib_static.install("ghostty-internal.a");

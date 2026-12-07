@@ -4826,6 +4826,10 @@ pub fn finalize(self: *Config) !void {
                 // Flatpak always gets its shell from outside the sandbox
                 if (internal_os.isFlatpak()) break :shell_env;
 
+                // On Windows, SHELL is usually a POSIX path set by Git Bash or
+                // MSYS2, which CreateProcess can't run.
+                if (comptime builtin.target.os.tag == .windows) break :shell_env;
+
                 // If we were launched from the desktop, our SHELL env var
                 // will represent our SHELL at login time. We only want to
                 // read from SHELL if we're in a probable CLI environment.
@@ -4849,8 +4853,9 @@ pub fn finalize(self: *Config) !void {
             switch (builtin.target.os.tag) {
                 .windows => {
                     if (self.command == null) {
-                        log.warn("no default shell found, will default to using cmd", .{});
-                        self.command = .{ .shell = "cmd.exe" };
+                        const shell = internal_os.windows.defaultShell();
+                        log.info("default shell source=windows value={s}", .{shell});
+                        self.command = .{ .shell = shell };
                     }
 
                     if (wd == .home) {

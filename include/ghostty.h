@@ -86,6 +86,7 @@ typedef enum {
   GHOSTTY_PLATFORM_INVALID,
   GHOSTTY_PLATFORM_MACOS,
   GHOSTTY_PLATFORM_IOS,
+  GHOSTTY_PLATFORM_WINDOWS,
 } ghostty_platform_e;
 
 typedef enum {
@@ -510,9 +511,22 @@ typedef struct {
   void* GHOSTTY_NULLABLE uiview;
 } ghostty_platform_ios_s;
 
+// Windows: rendering is offscreen, so no window is required. Surfaces must be
+// created, ticked and freed on one thread that pumps window messages (the
+// renderer creates hidden WGL windows on that thread).
+//
+// adapter_luid and d3d11_device are reserved for the GPU zero-copy frame path
+// and must be zero/NULL for now.
+typedef struct {
+  void* GHOSTTY_NULLABLE hwnd;
+  uint64_t adapter_luid;
+  void* GHOSTTY_NULLABLE d3d11_device;
+} ghostty_platform_windows_s;
+
 typedef union {
   ghostty_platform_macos_s macos;
   ghostty_platform_ios_s ios;
+  ghostty_platform_windows_s windows;
 } ghostty_platform_u;
 
 typedef enum {
@@ -535,6 +549,33 @@ typedef struct {
   bool wait_after_command;
   ghostty_surface_context_e context;
 } ghostty_surface_config_s;
+
+// Frames exported by offscreen renderers (OpenGL on Windows). After
+// GHOSTTY_ACTION_RENDER, call ghostty_surface_take_frame and present the
+// frame 1:1 (never stretch it: a frame may lag the latest set_size).
+typedef enum {
+  GHOSTTY_FRAME_NONE = 0,
+  GHOSTTY_FRAME_MEMORY = 1,
+  GHOSTTY_FRAME_D3D11_SHARED = 2,  // reserved
+} ghostty_frame_type_e;
+
+typedef enum {
+  GHOSTTY_FRAME_FORMAT_RGBA8 = 0,
+  GHOSTTY_FRAME_FORMAT_BGRA8 = 1,
+} ghostty_frame_format_e;
+
+typedef struct {
+  ghostty_frame_type_e type;
+  ghostty_frame_format_e format;
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;
+  bool top_down;
+  bool premultiplied;
+  bool srgb;
+  void* GHOSTTY_NULLABLE pixels;
+  void* GHOSTTY_NULLABLE _internal;
+} ghostty_frame_s;
 
 typedef struct {
   uint16_t columns;
@@ -1212,6 +1253,8 @@ GHOSTTY_API bool ghostty_surface_needs_confirm_quit(ghostty_surface_t);
 GHOSTTY_API bool ghostty_surface_process_exited(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_refresh(ghostty_surface_t);
 GHOSTTY_API void ghostty_surface_draw(ghostty_surface_t);
+GHOSTTY_API bool ghostty_surface_take_frame(ghostty_surface_t, ghostty_frame_s*);
+GHOSTTY_API void ghostty_frame_free(ghostty_frame_s*);
 GHOSTTY_API void ghostty_surface_set_content_scale(ghostty_surface_t, double, double);
 GHOSTTY_API void ghostty_surface_set_focus(ghostty_surface_t, bool);
 GHOSTTY_API void ghostty_surface_set_occlusion(ghostty_surface_t, bool);

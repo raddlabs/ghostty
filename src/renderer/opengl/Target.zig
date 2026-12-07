@@ -240,3 +240,59 @@ pub fn readPixelsAlloc(self: *const Self, alloc: std.mem.Allocator) ![]u8 {
 
     return pixels;
 }
+
+/// Read the framebuffer into CPU memory as tightly-packed, top-down,
+/// premultiplied BGRA8 (sRGB-encoded). This is the layout Windows hosts
+/// want (DXGI B8G8R8A8, WriteableBitmap, GDI), so they can upload rows
+/// without converting.
+///
+/// The vertical flip is done on the GPU by blitting into the export
+/// framebuffer with an inverted destination rectangle.
+pub fn readPixelsTopDownBgraAlloc(
+    self: *const Self,
+    alloc: std.mem.Allocator,
+) ![]u8 {
+    {
+        // See exportDmabuf: don't let the blit linearize sRGB values.
+        try gl.disable(gl.c.GL_FRAMEBUFFER_SRGB);
+        defer gl.enable(gl.c.GL_FRAMEBUFFER_SRGB) catch |err| {
+            log.err("Error re-enabling GL_FRAMEBUFFER_SRGB, err={}", .{err});
+        };
+
+        const read_bind = try self.framebuffer.bind(.read);
+        defer read_bind.unbind();
+        const draw_bind = try self.export_framebuffer.bind(.draw);
+        defer draw_bind.unbind();
+
+        try gl.blitFramebuffer(
+            0,
+            0,
+            @intCast(self.width),
+            @intCast(self.height),
+            0,
+            @intCast(self.height),
+            @intCast(self.width),
+            0,
+            .{ .color_buffer_bit = true },
+            .nearest,
+        );
+    }
+
+    const bind = try self.export_framebuffer.bind(.read);
+    defer bind.unbind();
+
+    const pixels = try alloc.alloc(u8, self.width * self.height * 4);
+    errdefer alloc.free(pixels);
+
+    try gl.readPixels(
+        0,
+        0,
+        @intCast(self.width),
+        @intCast(self.height),
+        .bgra,
+        .unsigned_byte,
+        pixels.ptr,
+    );
+
+    return pixels;
+}
