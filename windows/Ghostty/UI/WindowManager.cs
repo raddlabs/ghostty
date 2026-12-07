@@ -38,8 +38,11 @@ internal sealed partial class WindowManager : IAppActions
 
     static void ExitApp()
     {
-        // The tray icon and quit-after-last-window-closed (M5) will let the
-        // app stay alive with no windows; until then, the last window quits.
+        // quit-after-last-window-closed = false needs somewhere to live with
+        // no windows (the tray icon, #54). Until then the last window always
+        // quits, so a windowless process never lingers invisibly.
+        if (!GhosttyHost.GetBool("quit-after-last-window-closed", true))
+            GhosttyHost.Log("exit: quit-after-last-window-closed = false needs the tray icon (#54); quitting anyway");
         GhosttyHost.Log("exit: shutting down libghostty");
         GhosttyHost.Shutdown();
         // WinUI ends the dispatcher loop itself once the last window has
@@ -140,21 +143,36 @@ internal sealed partial class WindowManager : IAppActions
             case ActionTag.DesktopNotification:
                 Notifications.Show(Utf8.FromPtr(a.P0) ?? "", Utf8.FromPtr(a.P1) ?? "");
                 return true;
-            case ActionTag.RendererHealth:
+            case ActionTag.GotoWindow:
+                return GotoWindow(window, a.I0 == 1);
+            case ActionTag.SetWindowTheme:
+                // App-wide (set_window_theme targets the app).
+                foreach (var w in Windows) w.SetWindowTheme(a.I0);
+                return true;
+
+            // Status notifications: libghostty tells us, nothing to do yet.
+            // Each is tracked in docs: windows/ACTIONS.md.
             case ActionTag.QuitTimer:
-            case ActionTag.Scrollbar:
-            case ActionTag.KeySequence:
-            case ActionTag.KeyTable:
             case ActionTag.SelectionChanged:
-            case ActionTag.SecureInput:
-            case ActionTag.SizeLimit:
-            case ActionTag.ProgressReport:
-            case ActionTag.CommandFinished:
                 return true;
             default:
-                GhosttyHost.Log($"unhandled action {a.Tag}");
+                if (_unhandled.Add(a.Tag))
+                    GhosttyHost.Log($"unhandled action {a.Tag} (logged once)");
                 return false;
         }
+    }
+
+    static readonly HashSet<ActionTag> _unhandled = [];
+
+    /// <summary>GOTO_WINDOW: activate the next or previous window, in
+    /// creation order, wrapping around.</summary>
+    static bool GotoWindow(TerminalWindow? from, bool next)
+    {
+        if (Windows.Count < 2) return false;
+        int i = from is null ? -1 : Windows.IndexOf(from);
+        int j = ((i < 0 ? 0 : i) + (next ? 1 : -1) + Windows.Count) % Windows.Count;
+        BringToFront(Windows[j]);
+        return true;
     }
 
     static void OpenUrl(string? url)

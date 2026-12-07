@@ -61,8 +61,12 @@ internal static unsafe class GhosttyHost
             foreach (var p in ptrs) Utf8.Free(p);
         }
 
+        // Ownership: _loaded is the config handed to libghostty (kept alive
+        // until the next reload). Config is our own clone for queries,
+        // replaced on every CONFIG_CHANGE. They are never the same pointer,
+        // so each is freed exactly once.
         _loaded = LoadConfig();
-        Config = _loaded;
+        Config = G.ConfigClone(_loaded);
 
         var rt = new RuntimeConfig
         {
@@ -122,7 +126,7 @@ internal static unsafe class GhosttyHost
             G.AppFree(App);
             App = 0;
         }
-        if (Config != 0 && Config != _loaded) G.ConfigFree(Config);
+        if (Config != 0) G.ConfigFree(Config);
         if (_loaded != 0) G.ConfigFree(_loaded);
         Config = 0;
         _loaded = 0;
@@ -221,8 +225,9 @@ internal static unsafe class GhosttyHost
                 var clone = G.ConfigClone(a.P0);
                 if (clone != 0)
                 {
-                    if (Config != 0 && Config != _loaded) G.ConfigFree(Config);
+                    var old = Config;
                     Config = clone;
+                    if (old != 0) G.ConfigFree(old);
                     ConfigChanged?.Invoke();
                 }
                 return true;

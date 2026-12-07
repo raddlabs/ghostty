@@ -263,7 +263,8 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
             t.Item.Header = title;
             ToolTipService.SetToolTip(t.Item, title);
         }
-        var active = ActiveTab is null ? "Ghostty" : ActiveTab.TitleOverride ?? ActiveTab.Focused.Title;
+        var active = _windowTitle
+            ?? (ActiveTab is null ? "Ghostty" : ActiveTab.TitleOverride ?? ActiveTab.Focused.Title);
         Title = active;
         _titleText.Text = active;
     }
@@ -283,18 +284,110 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     // ---- Theme and chrome ----------------------------------------------------
 
+    // ---- Window-level actions (SET_WINDOW_TITLE, SIZE_LIMIT, ...) ----------
+
+    /// <summary>Title set by set_window_title; overrides tab titles.</summary>
+    string? _windowTitle;
+
+    /// <summary>Window theme from set_window_theme (null: from config).</summary>
+    ElementTheme? _themeOverride;
+
+    /// <summary>Content size from INITIAL_SIZE, for reset_window_size.</summary>
+    (uint W, uint H)? _initialSize;
+
+    public void SetWindowTitle(string? title)
+    {
+        _windowTitle = string.IsNullOrEmpty(title) ? null : title;
+        UpdateTitle();
+    }
+
+    /// <summary>SIZE_LIMIT: surface pixel limits (0 = none) to window limits.</summary>
+    public void SetSizeLimit(uint minW, uint minH, uint maxW, uint maxH)
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter op) return;
+        var (chromeW, chromeH) = ChromeSize();
+        op.PreferredMinimumWidth = minW > 0 ? (int)minW + chromeW : null;
+        op.PreferredMinimumHeight = minH > 0 ? (int)minH + chromeH : null;
+        op.PreferredMaximumWidth = maxW > 0 ? (int)maxW + chromeW : null;
+        op.PreferredMaximumHeight = maxH > 0 ? (int)maxH + chromeH : null;
+    }
+
+    public void ResetWindowSize()
+    {
+        if (_initialSize is { } s) ResizeForContent(s.W, s.H);
+    }
+
+    /// <summary>FLOAT_WINDOW: 0 on, 1 off, 2 toggle.</summary>
+    public bool SetFloat(int mode)
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter op) return false;
+        op.IsAlwaysOnTop = mode switch { 0 => true, 1 => false, _ => !op.IsAlwaysOnTop };
+        return true;
+    }
+
+    public bool IsFloating => AppWindow.Presenter is OverlappedPresenter { IsAlwaysOnTop: true };
+
+    /// <summary>TOGGLE_WINDOW_DECORATIONS: hide or show the title bar and frame.</summary>
+    public void ToggleDecorations()
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter op) return;
+        bool show = !op.HasTitleBar;
+        op.SetBorderAndTitleBar(show, show);
+        _titleBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    public bool HasDecorations => AppWindow.Presenter is OverlappedPresenter { HasTitleBar: true };
+
+    /// <summary>SET_WINDOW_THEME: 0 config, 1 system, 2 light, 3 dark.</summary>
+    public void SetWindowTheme(int theme)
+    {
+        _themeOverride = theme switch
+        {
+            1 => ElementTheme.Default,
+            2 => ElementTheme.Light,
+            3 => ElementTheme.Dark,
+            _ => null,
+        };
+        ApplyTheme();
+    }
+
+    public string ThemeName => _root.ActualTheme.ToString();
+
+    (int W, int H) ChromeSize()
+    {
+        var scale = DpiScale();
+        int chromeH = _titleBar.Visibility == Visibility.Visible ? (int)Math.Round(TitleBarHeight * scale) : 0;
+        var outer = AppWindow.Size;
+        var client = AppWindow.ClientSize;
+        return (outer.Width - client.Width, chromeH + outer.Height - client.Height);
+    }
+
     void ApplyTheme()
     {
         var bg = GhosttyHost.GetColor("background") ?? new ConfigColor { R = 0x28, G = 0x2c, B = 0x34 };
         var color = global::Windows.UI.Color.FromArgb(255, bg.R, bg.G, bg.B);
         double luminance = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) / 255;
-        bool dark = luminance < 0.5;
+        bool dark = _themeOverride switch
+        {
+            ElementTheme.Light => false,
+            ElementTheme.Dark => true,
+            ElementTheme.Default => Application.Current.RequestedTheme == ApplicationTheme.Dark,
+            _ => luminance < 0.5,
+        };
+        // The title bar matches the terminal background, unless an explicit
+        // theme (set_window_theme) contradicts it: then use a neutral chrome
+        // colour so title and tab text stay readable.
+        bool bgDark = luminance < 0.5;
+        var chrome = dark == bgDark
+            ? color
+            : dark ? global::Windows.UI.Color.FromArgb(255, 0x20, 0x20, 0x20)
+                   : global::Windows.UI.Color.FromArgb(255, 0xf3, 0xf3, 0xf3);
         var fg = dark ? Colors.White : Colors.Black;
         var fgDim = dark ? global::Windows.UI.Color.FromArgb(0x99, 255, 255, 255) : global::Windows.UI.Color.FromArgb(0x99, 0, 0, 0);
 
         _root.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
         _root.Background = new SolidColorBrush(color);
-        _titleBar.Background = new SolidColorBrush(color);
+        _titleBar.Background = new SolidColorBrush(chrome);
         _titleText.Foreground = new SolidColorBrush(fgDim);
         _content.Background = new SolidColorBrush(color);
 
@@ -305,8 +398,8 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         _tabView.Resources["TabViewBackground"] = new SolidColorBrush(Colors.Transparent);
 
         var tb = AppWindow.TitleBar;
-        tb.BackgroundColor = color;
-        tb.InactiveBackgroundColor = color;
+        tb.BackgroundColor = chrome;
+        tb.InactiveBackgroundColor = chrome;
         tb.ButtonBackgroundColor = Colors.Transparent;
         tb.ButtonInactiveBackgroundColor = Colors.Transparent;
         tb.ButtonForegroundColor = fg;
@@ -525,7 +618,25 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
                 }
                 return true;
             case ActionTag.InitialSize:
+                _initialSize = (a.U0, a.U1);
                 ResizeForContent(a.U0, a.U1);
+                return true;
+            case ActionTag.ResetWindowSize:
+                ResetWindowSize();
+                return true;
+            case ActionTag.SetWindowTitle:
+                SetWindowTitle(Utf8.FromPtr(a.P0));
+                return true;
+            case ActionTag.SizeLimit:
+                SetSizeLimit(a.U0, a.U1, a.U2, a.U3);
+                return true;
+            case ActionTag.FloatWindow:
+                return SetFloat(a.I0);
+            case ActionTag.ToggleWindowDecorations:
+                ToggleDecorations();
+                return true;
+            case ActionTag.SetWindowTheme:
+                SetWindowTheme(a.I0);
                 return true;
             case ActionTag.ResizeWindow:
                 ResizeForContent(a.U0, a.U1);

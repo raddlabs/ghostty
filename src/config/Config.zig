@@ -2634,13 +2634,15 @@ keybind: Keybinds = .{},
 /// Whether or not to quit after the last surface is closed.
 ///
 /// This defaults to `false` on macOS since that is standard behavior for
-/// a macOS application. On Linux, this defaults to `true` since that is
-/// generally expected behavior.
+/// a macOS application. On Linux and Windows, this defaults to `true` since
+/// that is generally expected behavior. (The Windows app always quits after
+/// its last window closes until it has a tray icon to stay running in.)
 ///
 /// On Linux, if this is `true`, Ghostty can delay quitting fully until a
 /// configurable amount of time has passed after the last window is closed.
 /// See the documentation of `quit-after-last-window-closed-delay`.
-@"quit-after-last-window-closed": bool = builtin.target.os.tag == .linux,
+@"quit-after-last-window-closed": bool = builtin.target.os.tag == .linux or
+    builtin.target.os.tag == .windows,
 
 /// Controls how long Ghostty will stay running after the last open surface has
 /// been closed. This only has an effect if `quit-after-last-window-closed` is
