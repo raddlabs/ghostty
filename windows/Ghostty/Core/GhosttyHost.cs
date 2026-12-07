@@ -30,7 +30,7 @@ internal static unsafe class GhosttyHost
     public static void Initialize(DispatcherQueue dispatcher)
     {
         Dispatcher = dispatcher;
-        G.CheckLayout();
+        NativeLayout.Verify();
 
         // Point libghostty at our resources (share\ghostty next to the exe)
         // so shell integration and themes are found. libghostty climbs from

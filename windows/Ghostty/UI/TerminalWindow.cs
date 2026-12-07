@@ -105,7 +105,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         };
         _tabView.SelectionChanged += (_, _) =>
         {
-            var tab = _tabs.FirstOrDefault(t => t.Item == _tabView.SelectedItem);
+            var tab = _tabs.FirstOrDefault(t => ReferenceEquals(t.Item, _tabView.SelectedItem));
             if (tab is not null && tab != ActiveTab) Activate(tab);
         };
         _tabView.TabItemsChanged += (_, _) => SyncTabOrder();
@@ -157,7 +157,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         ActiveTab = tab;
         tab.Host.Visibility = Visibility.Visible;
         foreach (var t in tab.Terminals) t.SetOcclusion(true);
-        if (_tabView.SelectedItem != tab.Item) _tabView.SelectedItem = tab.Item;
+        if (!ReferenceEquals(_tabView.SelectedItem, tab.Item)) _tabView.SelectedItem = tab.Item;
         UpdateTitle();
         tab.Focused.FocusTerminal();
         DispatcherQueue.TryEnqueue(() => tab.Focused.FocusTerminal());
@@ -169,7 +169,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         var ordered = new List<TerminalTab>();
         foreach (var obj in _tabView.TabItems)
         {
-            var t = _tabs.FirstOrDefault(x => x.Item == obj);
+            var t = _tabs.FirstOrDefault(x => ReferenceEquals(x.Item, obj));
             if (t is not null) ordered.Add(t);
         }
         if (ordered.Count == _tabs.Count)
@@ -220,7 +220,9 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
             (int)GotoTabSpecial.Previous => (current - 1 + _tabs.Count) % _tabs.Count,
             (int)GotoTabSpecial.Next => (current + 1) % _tabs.Count,
             (int)GotoTabSpecial.Last => _tabs.Count - 1,
-            _ => which,
+            // goto_tab:N is 1-based; past the end means the last tab (as on macOS).
+            >= 1 => Math.Min(which - 1, _tabs.Count - 1),
+            _ => -1,
         };
         if (target < 0 || target >= _tabs.Count) return;
         Activate(_tabs[target]);

@@ -530,36 +530,6 @@ internal static unsafe partial class G
     [LibraryImport(Lib, EntryPoint = "ghostty_surface_free_text")]
     public static partial void SurfaceFreeText(nint surface, GhosttyText* text);
 
-    /// <summary>Asserts the managed struct layouts match ghostty.h (x64).</summary>
-    public static void CheckLayout()
-    {
-        static void Check(string name, int actual, int expected)
-        {
-            if (actual != expected)
-                throw new InvalidOperationException(
-                    $"ghostty.h layout mismatch: sizeof({name}) is {actual}, expected {expected}");
-        }
-
-        Check(nameof(RuntimeConfig), sizeof(RuntimeConfig), 64);
-        Check(nameof(SurfaceConfig), sizeof(SurfaceConfig), 104);
-        Check(nameof(Frame), sizeof(Frame), 40);
-        Check(nameof(GhosttyActionValue), sizeof(GhosttyActionValue), 32);
-        Check(nameof(Target), sizeof(Target), 16);
-        Check(nameof(InputKey), sizeof(InputKey), 32);
-        Check(nameof(SurfaceSize), sizeof(SurfaceSize), 20);
-        Check(nameof(GhosttyText), sizeof(GhosttyText), 40);
-        Check(nameof(GhosttySelection), sizeof(GhosttySelection), 36);
-        Check(nameof(GhosttyString), sizeof(GhosttyString), 24);
-        Check(nameof(ClipboardContent), sizeof(ClipboardContent), 24);
-        Check(nameof(ClipboardComplete), sizeof(ClipboardComplete), 40);
-        Check(nameof(ClipboardConfirm), sizeof(ClipboardConfirm), 48);
-        Check("SurfaceConfig.Userdata", (int)Marshal.OffsetOf<SurfaceConfig>(nameof(SurfaceConfig.Userdata)), 32);
-        Check("SurfaceConfig.Context", (int)Marshal.OffsetOf<SurfaceConfig>(nameof(SurfaceConfig.Context)), 100);
-        Check("InputKey.Text", (int)Marshal.OffsetOf<InputKey>(nameof(InputKey.Text)), 16);
-        Check("Frame.Pixels", (int)Marshal.OffsetOf<Frame>(nameof(Frame.Pixels)), 24);
-        Check("ClipboardComplete.Confirmed", (int)Marshal.OffsetOf<ClipboardComplete>(nameof(ClipboardComplete.Confirmed)), 32);
-        Check("ClipboardConfirm.Name", (int)Marshal.OffsetOf<ClipboardConfirm>(nameof(ClipboardConfirm.Name)), 32);
-    }
 }
 
 /// <summary>Helpers for UTF-8 strings crossing the C boundary.</summary>

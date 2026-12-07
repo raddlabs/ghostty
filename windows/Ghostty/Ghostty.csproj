@@ -24,6 +24,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- AOT and trim analyzers on from day one (#22). The app still ships as
+         JIT + ReadyToRun until Native AOT is proven. -->
+    <IsAotCompatible>true</IsAotCompatible>
     <LangVersion>latest</LangVersion>
     <Product>Ghostty (unofficial Windows port)</Product>
     <Company>raddlabs</Company>

@@ -197,6 +197,11 @@ internal static class TestPipe
         .Replace("\\e", "\x1b")
         .Replace("\\\\", "\\");
 
+    // The test pipe (GHOSTTY_TEST_PIPE=1, development only) serialises
+    // anonymous types by reflection. It would need a JsonSerializerContext
+    // before it could run in a trimmed or Native AOT build.
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Development-only test pipe")]
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Development-only test pipe")]
     static string Ok(object payload)
     {
         var json = JsonSerializer.SerializeToNode(payload)!.AsObject();
@@ -204,5 +209,7 @@ internal static class TestPipe
         return json.ToJsonString();
     }
 
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Development-only test pipe")]
+    [System.Diagnostics.CodeAnalysis.UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Development-only test pipe")]
     static string Error(string message) => JsonSerializer.Serialize(new { ok = false, error = message });
 }

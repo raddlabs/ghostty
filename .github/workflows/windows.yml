@@ -35,6 +35,16 @@ jobs:
       - name: Build libghostty
         run: zig build -Doptimize=${{ matrix.optimize }}
 
+      - name: Interop layout is current
+        shell: pwsh
+        run: |
+          python windows/tools/gen_layout.py
+          git diff --exit-code -- windows/Ghostty/Native/NativeLayout.g.cs
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "NativeLayout.g.cs is stale: run python windows/tools/gen_layout.py and check the C# structs."
+            exit 1
+          }
+
       - name: Fetch Mesa llvmpipe
         shell: pwsh
         env:
@@ -66,7 +76,8 @@ jobs:
         shell: pwsh
         run: |
           $config = if ("${{ matrix.optimize }}" -eq "Debug") { "Debug" } else { "Release" }
-          dotnet build windows/Ghostty/Ghostty.csproj -c $config -p:Platform=x64
+          # Warnings are errors here: they include the AOT/trim analyzers (#22).
+          dotnet build windows/Ghostty/Ghostty.csproj -c $config -p:Platform=x64 -warnaserror
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Copy-Item -Recurse "windows/Ghostty/bin/x64/$config/net10.0-windows10.0.26100.0/win-x64" app
 
