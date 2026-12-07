@@ -71,7 +71,9 @@ internal static unsafe class GhosttyHost
         var rt = new RuntimeConfig
         {
             Userdata = 0,
-            SupportsSelectionClipboard = 0,
+            // Windows has no primary selection; ClipboardService keeps a
+            // private selection buffer instead, like the macOS app.
+            SupportsSelectionClipboard = 1,
             WakeupCb = &OnWakeup,
             ActionCb = &OnAction,
             ReadClipboardCb = &OnReadClipboard,
@@ -249,8 +251,8 @@ internal static unsafe class GhosttyHost
         {
             var host = Lookup(userdata);
             if (host is null) return ClipboardReadResult.Unavailable;
-            if (kind != ClipboardKind.Standard) return ClipboardReadResult.Unsupported;
-            ClipboardService.BeginRead(host, state, list != 0);
+            Log($"clipboard read requested ({kind}{(list != 0 ? ", list" : "")})");
+            ClipboardService.BeginRead(host, state, list != 0, kind != ClipboardKind.Standard);
             return ClipboardReadResult.Started;
         }
         catch (Exception ex)
@@ -282,8 +284,7 @@ internal static unsafe class GhosttyHost
     {
         try
         {
-            if (kind != ClipboardKind.Standard) return;
-            ClipboardService.Write(Lookup(userdata), contents, count, confirm != 0);
+            ClipboardService.Write(Lookup(userdata), contents, count, confirm != 0, kind != ClipboardKind.Standard);
         }
         catch (Exception ex)
         {

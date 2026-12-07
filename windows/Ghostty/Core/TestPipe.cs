@@ -211,6 +211,19 @@ internal static class TestPipe
                 var decision = UntrustedUrl.Classify(arg[(sp2 + 1)..], allowBarePath: arg[..sp2] == "unknown");
                 return Ok(new { decision = decision.ToString() });
             }
+            case "clipboard":
+            {
+                // clipboard: the selection buffer and the system clipboard text.
+                string? system = null;
+                try
+                {
+                    var view = Windows.ApplicationModel.DataTransfer.Clipboard.GetContent();
+                    if (view.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.Text))
+                        system = view.GetTextAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch (Exception ex) { system = "error: " + ex.Message; }
+                return Ok(new { selection = ClipboardService.Selection, system });
+            }
             case "lasturl":
                 return Ok(new { decision = WindowManager.LastUrlDecision });
             default:

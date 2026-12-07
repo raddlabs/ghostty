@@ -14,7 +14,14 @@ internal static class ClipboardService
 {
     const string TextMime = "text/plain";
 
-    public static void BeginRead(ITerminalSurfaceHost host, nint state, bool listOnly)
+    /// <summary>
+    /// The selection clipboard: private to this process, like the macOS
+    /// app's selection pasteboard. copy-on-select = primary or both writes
+    /// it; paste_from_selection (and middle click) reads it.
+    /// </summary>
+    public static string? Selection { get; private set; }
+
+    public static void BeginRead(ITerminalSurfaceHost host, nint state, bool listOnly, bool selection)
     {
         // Complete on a later dispatcher turn: we're inside a libghostty call.
         GhosttyHost.Dispatcher.TryEnqueue(async () =>
@@ -22,9 +29,16 @@ internal static class ClipboardService
             string? text = null;
             try
             {
-                var view = Clipboard.GetContent();
-                if (view.Contains(StandardDataFormats.Text))
-                    text = await view.GetTextAsync();
+                if (selection)
+                {
+                    text = Selection;
+                }
+                else
+                {
+                    var view = Clipboard.GetContent();
+                    if (view.Contains(StandardDataFormats.Text))
+                        text = await view.GetTextAsync();
+                }
             }
             catch (Exception ex)
             {
@@ -89,7 +103,7 @@ internal static class ClipboardService
             G.SurfaceDenyClipboardRequest(surface, state);
     }
 
-    public static unsafe void Write(ITerminalSurfaceHost? host, ClipboardContent* contents, nuint count, bool confirm)
+    public static unsafe void Write(ITerminalSurfaceHost? host, ClipboardContent* contents, nuint count, bool confirm, bool selection)
     {
         string? text = null;
         for (nuint i = 0; i < count; i++)
@@ -104,15 +118,16 @@ internal static class ClipboardService
         }
         if (text is null) return;
 
-        GhosttyHost.Dispatcher.TryEnqueue(() => WriteOnUi(host, text, confirm));
+        GhosttyHost.Dispatcher.TryEnqueue(() => WriteOnUi(host, text, confirm, selection));
     }
 
-    static async void WriteOnUi(ITerminalSurfaceHost? host, string text, bool confirm)
+    static async void WriteOnUi(ITerminalSurfaceHost? host, string text, bool confirm, bool selection)
     {
         if (confirm && host is not null &&
             !await Dialogs.ConfirmClipboardAsync(host.XamlRoot, text, ClipboardRequest.Osc52Write))
             return;
-        SetText(text);
+        if (selection) Selection = text;
+        else SetText(text);
     }
 
     public static void SetText(string text)
