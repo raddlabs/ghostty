@@ -178,9 +178,12 @@ pub fn threadEnter(
         }
     }
 
-    // Start our termios timer. We don't support this on Windows.
-    // Fundamentally, we could support this on Windows so we're just
-    // waiting for someone to implement it.
+    // Start our termios timer. Not on Windows: ConPTY exposes no view of
+    // the client's console input mode (ENABLE_ECHO_INPUT). AttachConsole
+    // could read it, but a process has one console at a time and would
+    // receive that console's control events. Common Windows password
+    // prompts (Read-Host -AsSecureString, Get-Credential) don't turn echo
+    // off anyway. Decided in raddlabs/ghostty#18.
     if (comptime builtin.target.os.tag != .windows) {
         termios_timer.run(
             td.loop,
