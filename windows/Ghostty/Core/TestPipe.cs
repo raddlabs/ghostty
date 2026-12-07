@@ -164,6 +164,40 @@ internal static class TestPipe
             case "quit":
                 WindowManager.Quit();
                 return Ok(new { });
+            case "click":
+            {
+                // click <x> <y> [ctrl|shift|alt...]: left click at a point in
+                // the focused terminal (DIPs from its top-left).
+                if (terminal is null) return Error("no terminal");
+                var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 2) return Error("usage: click <x> <y> [mods]");
+                var mods = Native.Mods.None;
+                foreach (var m in parts.Skip(2))
+                    mods |= m switch
+                    {
+                        "ctrl" => Native.Mods.Ctrl,
+                        "shift" => Native.Mods.Shift,
+                        "alt" => Native.Mods.Alt,
+                        _ => Native.Mods.None,
+                    };
+                var scale = terminal.XamlRoot?.RasterizationScale ?? 1.0;
+                double x = double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture) * scale;
+                double y = double.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture) * scale;
+                Native.G.SurfaceMousePos(terminal.Surface, x, y, mods);
+                Native.G.SurfaceMouseButton(terminal.Surface, Native.MouseState.Press, Native.MouseButton.Left, mods);
+                Native.G.SurfaceMouseButton(terminal.Surface, Native.MouseState.Release, Native.MouseButton.Left, mods);
+                return Ok(new { });
+            }
+            case "urlcheck":
+            {
+                // urlcheck <osc8|unknown> <url>: the link policy's decision.
+                int sp2 = arg.IndexOf(' ');
+                if (sp2 < 0) return Error("usage: urlcheck <osc8|unknown> <url>");
+                var decision = UntrustedUrl.Classify(arg[(sp2 + 1)..], allowBarePath: arg[..sp2] == "unknown");
+                return Ok(new { decision = decision.ToString() });
+            }
+            case "lasturl":
+                return Ok(new { decision = WindowManager.LastUrlDecision });
             default:
                 return Error($"unknown command: {cmd}");
         }

@@ -71,6 +71,20 @@ internal static class Dialogs
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
+    public static async Task InfoAsync(XamlRoot? root, string title, string message)
+    {
+        if (root is null) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = title,
+            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            CloseButtonText = "OK",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        await ShowAsync(dialog);
+    }
+
     static ContentDialog? _current;
     static ContentDialogResult? _forced;
 

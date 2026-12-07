@@ -115,7 +115,10 @@ internal sealed partial class WindowManager : IAppActions
         switch (a.Tag)
         {
             case ActionTag.OpenUrl:
-                OpenUrl(Utf8.FromPtr(a.P1, (nuint)a.P2));
+                // Always handled: if we returned false, libghostty would fall
+                // back to rundll32 url.dll,FileProtocolHandler, which runs
+                // executables.
+                OpenUrl((OpenUrlKind)a.I0, Utf8.FromPtr(a.P1, (nuint)a.P2), window ?? _focused);
                 return true;
             case ActionTag.OpenConfig:
                 OpenConfig();
@@ -175,26 +178,58 @@ internal sealed partial class WindowManager : IAppActions
         return true;
     }
 
-    static void OpenUrl(string? url)
+    /// <summary>The most recent link decision (for tests).</summary>
+    public static string? LastUrlDecision { get; private set; }
+
+    static async void OpenUrl(OpenUrlKind kind, string? url, TerminalWindow? window)
     {
-        if (string.IsNullOrWhiteSpace(url)) return;
+        if (url is null) return;
+        var root = window?.Content?.XamlRoot;
+
+        // TEXT and HTML come from libghostty itself (the config file, or a
+        // file it just wrote for write_*_file:open), so open them as is.
+        if (kind is OpenUrlKind.Text or OpenUrlKind.Html)
+        {
+            LastUrlDecision = $"trusted {kind}";
+            ShellOpen(url, textFallback: kind == OpenUrlKind.Text);
+            return;
+        }
+
+        // OSC 8 hyperlinks and detected links come from terminal output,
+        // which any program (or file being cat'ed) controls.
+        var decision = UntrustedUrl.Classify(url, allowBarePath: kind == OpenUrlKind.Unknown);
+        LastUrlDecision = decision.ToString();
+        GhosttyHost.Log($"open url ({kind}): {UntrustedUrl.Display(url)} -> {decision.GetType().Name}");
+        switch (decision)
+        {
+            case UrlDecision.Allow allow:
+                ShellOpen(allow.Target, textFallback: false);
+                break;
+            case UrlDecision.Confirm confirm:
+                if (await Dialogs.ConfirmAsync(root, "Open Link?",
+                        $"This link opens whichever app is registered for \"{confirm.Scheme}:\" links:\n\n"
+                        + UntrustedUrl.Display(confirm.Target),
+                        "Open", "Cancel") && root is not null)
+                    ShellOpen(confirm.Target, textFallback: false);
+                break;
+            case UrlDecision.Deny deny:
+                await Dialogs.InfoAsync(root, "Link Blocked",
+                    deny.Reason + "\n\n" + UntrustedUrl.Display(url));
+                break;
+        }
+    }
+
+    static void ShellOpen(string target, bool textFallback)
+    {
         try
         {
-            // Only hand real URLs and existing paths to the shell, never
-            // arbitrary command strings.
-            if (Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-                uri.Scheme is "http" or "https" or "mailto" or "ftp" or "file" or "ssh")
-            {
-                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
-            }
-            else if (File.Exists(url) || Directory.Exists(url))
-            {
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            }
-            else
-            {
-                GhosttyHost.Log($"refusing to open {url}");
-            }
+            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+        }
+        catch (System.ComponentModel.Win32Exception ex) when (textFallback && File.Exists(target))
+        {
+            // No app is associated with the extension (e.g. .ghostty).
+            GhosttyHost.Log($"open {target}: {ex.Message}; using Notepad");
+            Process.Start(new ProcessStartInfo("notepad.exe") { ArgumentList = { target } });
         }
         catch (Exception ex)
         {
