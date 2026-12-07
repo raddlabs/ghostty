@@ -109,6 +109,8 @@ pub const String = extern struct {
 /// Initialize ghostty global state.
 pub export fn ghostty_init(argc: usize, argv: [*][*:0]u8) c_int {
     assert(builtin.link_libc);
+    if (comptime builtin.target.os.tag == .windows)
+        @import("os/windows_log.zig").installCrashHandler();
 
     global.init(.{
         .c = .{

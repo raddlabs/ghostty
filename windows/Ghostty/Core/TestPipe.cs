@@ -111,6 +111,11 @@ internal static class TestPipe
                 // dialog cancel   -> press the close button
                 if (arg == "") return Ok(new { title = Dialogs.CurrentTitle });
                 return Ok(new { answered = Dialogs.Answer(arg == "accept") });
+            case "crash-native":
+                // Fault inside ghostty-internal.dll (null app handle) to
+                // exercise the SEH crash reporter.
+                Native.G.AppSetFocus(0, true);
+                return Ok(new { });
             case "quit":
                 WindowManager.Quit();
                 return Ok(new { });

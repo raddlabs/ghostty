@@ -193,7 +193,7 @@ const MiniDumpWriteDumpFn = *const fn (
     ProcessId: u32,
     hFile: HANDLE,
     DumpType: u32,
-    ExceptionParam: ?*anyopaque,
+    ExceptionParam: ?*MINIDUMP_EXCEPTION_INFORMATION,
     UserStreamParam: ?*anyopaque,
     CallbackParam: ?*anyopaque,
 ) callconv(.winapi) w.BOOL;
@@ -212,25 +212,174 @@ pub fn panic(msg: []const u8, first_trace_addr: ?usize) void {
     if (panicking.swap(true, .acq_rel)) return;
 
     log(.err, .panic, "PANIC: {s} (first_trace_addr=0x{x})", .{ msg, first_trace_addr orelse 0 });
-    // Log return addresses relative to the DLL base so they can be
-    // resolved against ghostty-internal.pdb.
-    var module: ?w.HMODULE = null;
-    _ = GetModuleHandleExW(0x4 | 0x2, @ptrCast(&panic), &module);
-    const base = @intFromPtr(module);
-    var frames: [48]?*anyopaque = undefined;
-    const n = RtlCaptureStackBackTrace(1, frames.len, &frames, null);
-    for (frames[0..n]) |f| {
-        const addr = @intFromPtr(f);
-        if (addr >= base and base != 0)
-            log(.err, .panic, "  at ghostty-internal+0x{x}", .{addr - base})
-        else
-            log(.err, .panic, "  at 0x{x}", .{addr});
-    }
-
-    writeMinidump();
+    logStack(1);
+    writeMinidump(null);
 }
 
-fn writeMinidump() void {
+/// Log the current thread's return addresses as module+offset, so frames
+/// in ghostty-internal.dll can be resolved against ghostty-internal.pdb.
+fn logStack(skip: u32) void {
+    var frames: [48]?*anyopaque = undefined;
+    const n = RtlCaptureStackBackTrace(skip + 1, frames.len, &frames, null);
+    for (frames[0..n]) |f| logAddress("  at", @intFromPtr(f));
+}
+
+fn logAddress(prefix: []const u8, addr: usize) void {
+    var module: ?w.HMODULE = null;
+    if (GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        @ptrFromInt(addr),
+        &module,
+    ) == .FALSE or module == null) {
+        log(.err, .panic, "{s} 0x{x}", .{ prefix, addr });
+        return;
+    }
+    var name_buf: [260]u16 = undefined;
+    const len = GetModuleFileNameW(module, &name_buf, name_buf.len);
+    var name: []const u16 = name_buf[0..len];
+    if (std.mem.lastIndexOfScalar(u16, name, '\\')) |i| name = name[i + 1 ..];
+    log(.err, .panic, "{s} {f}+0x{x}", .{
+        prefix,
+        std.unicode.fmtUtf16Le(name),
+        addr - @intFromPtr(module),
+    });
+}
+
+const GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT = 0x2;
+const GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS = 0x4;
+extern "kernel32" fn GetModuleFileNameW(hModule: ?w.HMODULE, lpFilename: [*]u16, nSize: u32) callconv(.winapi) u32;
+
+// ---- SEH crashes ------------------------------------------------------------
+//
+// A Zig panic goes through `panic` above, but hardware faults (access
+// violation, stack overflow, illegal instruction...) don't. A vectored
+// handler logs those and writes a minidump when the faulting instruction is
+// inside this DLL, then lets the exception continue to the host and WER.
+// Faults elsewhere are ignored: .NET hosts raise first-chance access
+// violations for null references in managed code as part of normal operation.
+
+const EXCEPTION_RECORD = extern struct {
+    ExceptionCode: u32,
+    ExceptionFlags: u32,
+    ExceptionRecord: ?*EXCEPTION_RECORD,
+    ExceptionAddress: ?*anyopaque,
+    NumberParameters: u32,
+    ExceptionInformation: [15]usize,
+};
+
+const EXCEPTION_POINTERS = extern struct {
+    ExceptionRecord: *EXCEPTION_RECORD,
+    ContextRecord: *anyopaque,
+};
+
+const MINIDUMP_EXCEPTION_INFORMATION = extern struct {
+    ThreadId: u32 align(4),
+    ExceptionPointers: *EXCEPTION_POINTERS align(4),
+    ClientPointers: w.BOOL align(4),
+};
+
+const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
+
+extern "kernel32" fn AddVectoredExceptionHandler(
+    First: u32,
+    Handler: *const fn (*EXCEPTION_POINTERS) callconv(.winapi) i32,
+) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn CreateThread(
+    lpThreadAttributes: ?*anyopaque,
+    dwStackSize: usize,
+    lpStartAddress: *const fn (?*anyopaque) callconv(.winapi) u32,
+    lpParameter: ?*anyopaque,
+    dwCreationFlags: u32,
+    lpThreadId: ?*u32,
+) callconv(.winapi) ?HANDLE;
+extern "kernel32" fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: u32) callconv(.winapi) u32;
+
+var seh_installed: std.atomic.Value(bool) = .init(false);
+
+/// Install the vectored crash handler (once). Called from ghostty_init.
+pub fn installCrashHandler() void {
+    if (seh_installed.swap(true, .acq_rel)) return;
+    _ = AddVectoredExceptionHandler(0, &vectoredHandler);
+}
+
+fn isFatal(code: u32) bool {
+    return switch (code) {
+        0xC0000005, // access violation
+        0xC00000FD, // stack overflow
+        0xC000001D, // illegal instruction
+        0xC0000094, // integer divide by zero
+        0xC0000096, // privileged instruction
+        0xC0000006, // in-page error
+        0xC0000409, // fast fail / stack buffer overrun
+        => true,
+        else => false,
+    };
+}
+
+fn inThisModule(addr: usize) bool {
+    var self_module: ?w.HMODULE = null;
+    _ = GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        @ptrCast(&installCrashHandler),
+        &self_module,
+    );
+    var module: ?w.HMODULE = null;
+    _ = GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        @ptrFromInt(addr),
+        &module,
+    );
+    return module != null and module == self_module;
+}
+
+const DumpRequest = struct {
+    thread_id: u32,
+    pointers: *EXCEPTION_POINTERS,
+};
+
+fn vectoredHandler(info: *EXCEPTION_POINTERS) callconv(.winapi) i32 {
+    const rec = info.ExceptionRecord;
+    if (!isFatal(rec.ExceptionCode)) return EXCEPTION_CONTINUE_SEARCH;
+    const addr = @intFromPtr(rec.ExceptionAddress);
+    if (!inThisModule(addr)) return EXCEPTION_CONTINUE_SEARCH;
+    if (panicking.swap(true, .acq_rel)) return EXCEPTION_CONTINUE_SEARCH;
+
+    var req: DumpRequest = .{ .thread_id = GetCurrentThreadId(), .pointers = info };
+    // After a stack overflow there is very little stack left on this
+    // thread, so do the logging and dump writing on a fresh thread.
+    if (CreateThread(null, 1024 * 1024, &crashReportThread, &req, 0, null)) |t| {
+        _ = WaitForSingleObject(t, 30_000);
+        _ = CloseHandle(t);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+fn crashReportThread(param: ?*anyopaque) callconv(.winapi) u32 {
+    const req: *DumpRequest = @ptrCast(@alignCast(param.?));
+    const rec = req.pointers.ExceptionRecord;
+    log(.err, .panic, "CRASH: exception 0x{X} on thread {d}", .{ rec.ExceptionCode, req.thread_id });
+    logAddress("  at", @intFromPtr(rec.ExceptionAddress));
+    if (rec.ExceptionCode == 0xC0000005 and rec.NumberParameters >= 2) {
+        log(.err, .panic, "  {s} address 0x{x}", .{
+            switch (rec.ExceptionInformation[0]) {
+                0 => "reading",
+                1 => "writing",
+                8 => "executing",
+                else => "accessing",
+            },
+            rec.ExceptionInformation[1],
+        });
+    }
+    var mei: MINIDUMP_EXCEPTION_INFORMATION = .{
+        .ThreadId = req.thread_id,
+        .ExceptionPointers = req.pointers,
+        .ClientPointers = .FALSE,
+    };
+    writeMinidump(&mei);
+    return 0;
+}
+
+fn writeMinidump(exception: ?*MINIDUMP_EXCEPTION_INFORMATION) void {
     var buf: [512]u16 = undefined;
     const logs = logDir(&buf) orelse return;
     // Replace the trailing "logs" with "crash".
@@ -268,7 +417,7 @@ fn writeMinidump() void {
         GetCurrentProcessId(),
         h,
         MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory,
-        null,
+        exception,
         null,
         null,
     ) != .FALSE) {
