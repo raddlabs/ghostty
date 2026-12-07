@@ -36,22 +36,23 @@ that embed libghostty can read it with `ghostty_last_error()` after
 
 | Environment | Expected | Verified |
 | --- | --- | --- |
-| Discrete or integrated GPU with a vendor driver (NVIDIA, AMD, Intel Gen 7+) | Works (GL 4.6) | NVIDIA RTX 3050, driver 610.88 |
-| Driver refuses 4.3 core | Pane explains the failure; app stays usable | Yes, simulated (see below) |
-| No GPU driver: "Microsoft Basic Display Adapter" or "GDI Generic" GL 1.1 | Pane explains the failure | Same code path as above; not run on real hardware |
-| Remote Desktop, Windows 10/11 host with a GPU | Works when RDP uses the hardware adapter (the default on recent Windows; group policy "Use hardware graphics adapter for all Remote Desktop Services sessions") | Not yet |
-| Hyper-V VM without GPU partitioning | No 4.3 driver; pane explains the failure | Not yet |
-| Older Intel iGPU (Haswell and earlier, max GL 4.0 to 4.2 on Windows) | Pane explains the failure | Not yet |
+| GPU with a current vendor driver that offers GL 4.3+ | Works | NVIDIA RTX 3050, driver 610.88 (GL 4.6) |
+| Driver refuses a 4.3 core context | Pane explains the failure; app stays usable | Yes, simulated with `GHOSTTY_DEBUG_GL_VERSION=9.9` |
+| No GPU driver ("Microsoft Basic Display Adapter", "GDI Generic" GL 1.1) | Pane explains the failure (expected) | Not yet (#77) |
+| Remote Desktop | Depends on whether the session uses a hardware adapter (expected) | Not yet (#77) |
+| Hyper-V VM without GPU partitioning | Pane explains the failure (expected) | Not yet (#77) |
+| Older integrated GPUs whose Windows driver stops below GL 4.3 | Pane explains the failure (expected) | Not yet (#77) |
 
 ### Software rendering fallback (unsupported)
 
 Windows does not list `opengl32.dll` among KnownDLLs, and
 `ghostty-internal.dll` imports it by name. So an `opengl32.dll` placed
-next to `Ghostty.exe` is loaded in place of the system one. Mesa's
+next to `Ghostty.exe` should load in place of the system one. We checked
+those preconditions, but have not yet loaded an app-local copy (#77). Mesa's
 llvmpipe driver (for example from the mesa-dist-win project) provides GL
 4.5 core on the CPU, so it should let Ghostty run without a GPU driver,
-but slowly. We have checked the loading mechanism but not Mesa itself,
-and we do not ship Mesa.
+but slowly. We have not tested Mesa itself, and we do not ship
+it.
 
 ### Testing the failure path
 
