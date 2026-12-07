@@ -374,7 +374,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
             WindowManager.SetFocused(this);
             FocusedTerminal?.FocusTerminal();
         }
-        G.AppSetFocus(GhosttyHost.App, active);
+        if (GhosttyHost.App != 0) G.AppSetFocus(GhosttyHost.App, active);
     }
 
     void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
@@ -389,19 +389,27 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     bool _closeConfirmed;
 
-    async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        // User-initiated close (X button, Alt+F4, taskbar).
+        if (_closeConfirmed) return;
+        args.Cancel = true;
+        RequestClose();
+    }
+
+    /// <summary>
+    /// Close the window, asking first if a process is still running.
+    /// Window.Close() itself never raises AppWindow.Closing, so every
+    /// programmatic close must come through here.
+    /// </summary>
+    public async void RequestClose()
     {
         if (_closeConfirmed) return;
-        if (_tabs.Any(t => t.Terminals.Any(x => x.NeedsConfirmQuit)))
-        {
-            args.Cancel = true;
-            if (await Dialogs.ConfirmAsync(Content.XamlRoot, "Close Window?",
-                    "All terminal sessions in this window will be terminated.", "Close Window"))
-            {
-                _closeConfirmed = true;
-                Close();
-            }
-        }
+        if (_tabs.Any(t => t.Terminals.Any(x => x.NeedsConfirmQuit)) &&
+            !await Dialogs.ConfirmAsync(Content.XamlRoot, "Close Window?",
+                "All terminal sessions in this window will be terminated.", "Close Window"))
+            return;
+        CloseWithoutConfirm();
     }
 
     void OnClosed(object sender, WindowEventArgs args)
@@ -471,7 +479,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
                     return true;
                 }
             case ActionTag.CloseWindow:
-                Close();
+                RequestClose();
                 return true;
             case ActionTag.GotoTab:
                 GotoTab(a.I0);

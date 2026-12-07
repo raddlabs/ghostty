@@ -26,6 +26,7 @@ public static class Program
                 SynchronizationContext.SetSynchronizationContext(context);
                 new App();
             });
+            Core.AppLog.Write("exit: Application.Start returned");
         }, UiStackSize)
         {
             Name = "Ghostty UI",
@@ -33,5 +34,6 @@ public static class Program
         ui.SetApartmentState(ApartmentState.STA);
         ui.Start();
         ui.Join();
+        Core.AppLog.Write("exit: UI thread finished");
     }
 }

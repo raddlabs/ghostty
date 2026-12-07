@@ -290,6 +290,26 @@ internal struct GhosttyText
     public nuint TextLen;
 }
 
+internal enum PointTag { Active, Viewport, Screen, Surface }
+internal enum PointCoord { Exact, TopLeft, BottomRight }
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct GhosttyPoint
+{
+    public PointTag Tag;
+    public PointCoord Coord;
+    public uint X;
+    public uint Y;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct GhosttySelection
+{
+    public GhosttyPoint TopLeft;
+    public GhosttyPoint BottomRight;
+    public byte Rectangle;
+}
+
 [StructLayout(LayoutKind.Sequential)]
 internal struct ConfigColor
 {
@@ -492,6 +512,9 @@ internal static unsafe partial class G
     [LibraryImport(Lib, EntryPoint = "ghostty_surface_read_selection")]
     public static partial byte SurfaceReadSelection(nint surface, GhosttyText* text);
 
+    [LibraryImport(Lib, EntryPoint = "ghostty_surface_read_text")]
+    public static partial byte SurfaceReadText(nint surface, GhosttySelection selection, GhosttyText* text);
+
     [LibraryImport(Lib, EntryPoint = "ghostty_surface_free_text")]
     public static partial void SurfaceFreeText(nint surface, GhosttyText* text);
 
@@ -513,6 +536,7 @@ internal static unsafe partial class G
         Check(nameof(InputKey), sizeof(InputKey), 32);
         Check(nameof(SurfaceSize), sizeof(SurfaceSize), 20);
         Check(nameof(GhosttyText), sizeof(GhosttyText), 40);
+        Check(nameof(GhosttySelection), sizeof(GhosttySelection), 36);
         Check(nameof(GhosttyString), sizeof(GhosttyString), 24);
         Check(nameof(ClipboardContent), sizeof(ClipboardContent), 24);
         Check(nameof(ClipboardComplete), sizeof(ClipboardComplete), 40);

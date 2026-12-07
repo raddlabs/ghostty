@@ -71,17 +71,40 @@ internal static class Dialogs
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
+    static ContentDialog? _current;
+    static ContentDialogResult? _forced;
+
+    /// <summary>The title of the open dialog, if any (for tests).</summary>
+    public static string? CurrentTitle => _current?.Title as string;
+
+    /// <summary>Answer the open dialog programmatically (for tests).</summary>
+    public static bool Answer(bool primary)
+    {
+        if (_current is null) return false;
+        _forced = primary ? ContentDialogResult.Primary : ContentDialogResult.None;
+        _current.Hide();
+        return true;
+    }
+
     /// <summary>Only one ContentDialog may be open per thread.</summary>
     static async Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {
         while (_open) await Task.Delay(50);
         _open = true;
+        // Match the window's light/dark theme (it follows the terminal
+        // background), not the system app theme.
+        if (dialog.XamlRoot?.Content is FrameworkElement root)
+            dialog.RequestedTheme = root.ActualTheme;
+        _current = dialog;
+        _forced = null;
         try
         {
-            return await dialog.ShowAsync();
+            var result = await dialog.ShowAsync();
+            return _forced ?? result;
         }
         finally
         {
+            _current = null;
             _open = false;
         }
     }

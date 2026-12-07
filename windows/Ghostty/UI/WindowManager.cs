@@ -40,14 +40,19 @@ internal sealed partial class WindowManager : IAppActions
     {
         // The tray icon and quit-after-last-window-closed (M5) will let the
         // app stay alive with no windows; until then, the last window quits.
+        GhosttyHost.Log("exit: shutting down libghostty");
         GhosttyHost.Shutdown();
-        Application.Current.Exit();
+        // WinUI ends the dispatcher loop itself once the last window has
+        // closed (DispatcherShutdownMode.OnLastWindowClose); calling
+        // Application.Exit() from inside that window's Closed handler crashed
+        // during XAML teardown.
+        GhosttyHost.Log("exit: libghostty shut down");
     }
 
     public static async void Quit()
     {
         if (_quitting) return;
-        if (G.AppNeedsConfirmQuit(GhosttyHost.App) != 0)
+        if (GhosttyHost.App != 0 && G.AppNeedsConfirmQuit(GhosttyHost.App) != 0)
         {
             var root = Focused?.Content?.XamlRoot;
             if (!await Dialogs.ConfirmAsync(root, "Quit Ghostty?",
@@ -55,6 +60,19 @@ internal sealed partial class WindowManager : IAppActions
                 return;
         }
         _quitting = true;
+        foreach (var w in Windows.ToList()) w.CloseWithoutConfirm();
+    }
+
+    /// <summary>Close every window, with one confirmation like macOS.</summary>
+    public static async Task CloseAllAsync()
+    {
+        if (Windows.Any(w => w.Tabs.Any(t => t.Terminals.Any(x => x.NeedsConfirmQuit))))
+        {
+            var root = Focused?.Content?.XamlRoot;
+            if (!await Dialogs.ConfirmAsync(root, "Close All Windows?",
+                    "All terminal sessions will be terminated.", "Close All Windows"))
+                return;
+        }
         foreach (var w in Windows.ToList()) w.CloseWithoutConfirm();
     }
 
@@ -81,7 +99,7 @@ internal sealed partial class WindowManager : IAppActions
                 Quit();
                 return true;
             case ActionTag.CloseAllWindows:
-                foreach (var w in Windows.ToList()) w.Close();
+                _ = CloseAllAsync();
                 return true;
             default:
                 return HandleCommonAction(Focused, null, a);
@@ -106,7 +124,7 @@ internal sealed partial class WindowManager : IAppActions
                 NewWindow(terminal?.Surface ?? 0);
                 return true;
             case ActionTag.CloseAllWindows:
-                foreach (var w in Windows.ToList()) w.Close();
+                _ = CloseAllAsync();
                 return true;
             case ActionTag.ReloadConfig:
                 GhosttyHost.ReloadConfig();

@@ -31,5 +31,6 @@ public partial class App : Application
         }
 
         WindowManager.NewWindow();
+        TestPipe.StartIfEnabled();
     }
 }

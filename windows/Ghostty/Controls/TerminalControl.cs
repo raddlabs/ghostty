@@ -92,7 +92,7 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
 
     void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (Surface == 0) CreateSurface();
+        if (Surface == 0 && GhosttyHost.App != 0) CreateSurface();
         UpdateScale();
         UpdateSize();
     }
@@ -445,4 +445,33 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     }
 
     public bool NeedsConfirmQuit => Surface != 0 && G.SurfaceNeedsConfirmQuit(Surface) != 0;
+
+    /// <summary>Send text as if typed (used by the test pipe and drag-drop).</summary>
+    public unsafe void SendText(string text)
+    {
+        if (Surface == 0 || text.Length == 0) return;
+        var bytes = Encoding.UTF8.GetBytes(text);
+        fixed (byte* p = bytes) G.SurfaceText(Surface, p, (nuint)bytes.Length);
+    }
+
+    /// <summary>The visible screen contents as text.</summary>
+    public unsafe string ReadViewport()
+    {
+        if (Surface == 0) return "";
+        var sel = new GhosttySelection
+        {
+            TopLeft = new GhosttyPoint { Tag = PointTag.Viewport, Coord = PointCoord.TopLeft },
+            BottomRight = new GhosttyPoint { Tag = PointTag.Viewport, Coord = PointCoord.BottomRight },
+        };
+        GhosttyText text = default;
+        if (G.SurfaceReadText(Surface, sel, &text) == 0) return "";
+        try
+        {
+            return text.Text == 0 ? "" : Utf8.FromPtr(text.Text, text.TextLen) ?? "";
+        }
+        finally
+        {
+            G.SurfaceFreeText(Surface, &text);
+        }
+    }
 }

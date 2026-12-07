@@ -116,24 +116,19 @@ internal sealed class FramePresenter : IDisposable
     static unsafe void SetPanelSwapChain(SwapChainPanel panel, nint swapChain)
     {
         var iid = new Guid("63aad0b8-7c24-40ff-85a8-640d944cc325");
-        var unknown = MarshalInspectable<SwapChainPanel>.FromManaged(panel);
+        // TryAs returns an AddRef'd interface pointer that we own; the
+        // panel's own reference (held by its ObjectReference) is untouched.
+        var objRef = ((IWinRTObject)panel).NativeObject;
+        Marshal.ThrowExceptionForHR(objRef.TryAs(iid, out var native));
         try
         {
-            Marshal.ThrowExceptionForHR(Marshal.QueryInterface(unknown, in iid, out var native));
-            try
-            {
-                var vtbl = *(nint**)native;
-                var setSwapChain = (delegate* unmanaged[Stdcall]<nint, nint, int>)vtbl[3];
-                Marshal.ThrowExceptionForHR(setSwapChain(native, swapChain));
-            }
-            finally
-            {
-                Marshal.Release(native);
-            }
+            var vtbl = *(nint**)native;
+            var setSwapChain = (delegate* unmanaged[Stdcall]<nint, nint, int>)vtbl[3];
+            Marshal.ThrowExceptionForHR(setSwapChain(native, swapChain));
         }
         finally
         {
-            Marshal.Release(unknown);
+            Marshal.Release(native);
         }
     }
 
