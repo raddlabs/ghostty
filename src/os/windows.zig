@@ -409,3 +409,53 @@ pub fn defaultShell() [:0]const u8 {
     }
     return "cmd.exe";
 }
+
+extern "kernel32" fn GetUserDefaultLocaleName(
+    lpLocaleName: [*]u16,
+    cchLocaleName: c_int,
+) callconv(.winapi) c_int;
+
+/// A POSIX LANG value ("de_DE.UTF-8") for the user's Windows locale
+/// ("de-DE"), written into `buf`. Script subtags are dropped
+/// ("sr-Latn-RS" -> "sr_RS.UTF-8"). Returns null if the locale has no
+/// region or doesn't fit.
+pub fn langFromUserLocale(buf: []u8) ?[]const u8 {
+    var name_w: [85]u16 = undefined; // LOCALE_NAME_MAX_LENGTH
+    const n = GetUserDefaultLocaleName(&name_w, name_w.len);
+    if (n <= 1) return null;
+    var name_buf: [85]u8 = undefined;
+    var len: usize = 0;
+    for (name_w[0..@intCast(n - 1)]) |ch| {
+        if (ch > 0x7f) return null;
+        name_buf[len] = @intCast(ch);
+        len += 1;
+    }
+    return langFromLocaleName(name_buf[0..len], buf);
+}
+
+fn langFromLocaleName(name: []const u8, buf: []u8) ?[]const u8 {
+    var it = std.mem.splitScalar(u8, name, '-');
+    const language = it.next() orelse return null;
+    var region: ?[]const u8 = null;
+    while (it.next()) |part| {
+        // The region is a two-letter or three-digit subtag; skip scripts
+        // ("Latn") and anything after the region (sort orders etc.).
+        if (part.len == 2 or (part.len == 3 and std.ascii.isDigit(part[0]))) {
+            region = part;
+            break;
+        }
+    }
+    const r = region orelse return null;
+    if (language.len < 2 or language.len > 3) return null;
+    return std.fmt.bufPrint(buf, "{s}_{s}.UTF-8", .{ language, r }) catch null;
+}
+
+test langFromLocaleName {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("de_DE.UTF-8", langFromLocaleName("de-DE", &buf).?);
+    try std.testing.expectEqualStrings("en_AU.UTF-8", langFromLocaleName("en-AU", &buf).?);
+    try std.testing.expectEqualStrings("sr_RS.UTF-8", langFromLocaleName("sr-Latn-RS", &buf).?);
+    try std.testing.expectEqualStrings("zh_CN.UTF-8", langFromLocaleName("zh-CN", &buf).?);
+    try std.testing.expect(langFromLocaleName("en", &buf) == null);
+    try std.testing.expect(langFromLocaleName("", &buf) == null);
+}

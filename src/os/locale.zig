@@ -26,23 +26,21 @@ pub fn ensureLocale() !void {
         }
     }
 
-    // Set the locale to whatever is set in env vars.
-    if (setlocale(LC_ALL, "")) |v| {
-        log.info("setlocale from env result={s}", .{v});
+    if (comptime builtin.target.os.tag == .windows) {
+        // On Windows, setlocale(LC_ALL, "") selects the user's ANSI code
+        // page locale, including its numeric format (a decimal comma under
+        // de-DE), which breaks float parsing in C dependencies such as
+        // glslang. Use the UTF-8 CRT locale with C number formatting.
+        if (setlocale(LC_ALL, ".UTF8")) |v| {
+            log.info("setlocale .UTF8 result={s}", .{v});
+        } else log.warn("setlocale .UTF8 failed, using the C locale", .{});
+        _ = setlocale(LC_NUMERIC, "C");
         return;
     }
 
-    if (builtin.target.os.tag == .windows) {
-        // Exit early for Windows.
-        //
-        // NOTE: There currently is no official Windows version of Ghostty,
-        // either by way of an official Windows port or through use of
-        // libghostty-internal. As such this function is likely unused on those
-        // platforms, so this serves as a TODO stub to support more robust
-        // locale support on Windows. setlocale on Windows sets an
-        // "implementation-defined native environment" with an empty string, so
-        // we are currently just doing best-effort for now.
-        log.info("TODO: setlocale failed on Windows, implement better fallbacks", .{});
+    // Set the locale to whatever is set in env vars.
+    if (setlocale(LC_ALL, "")) |v| {
+        log.info("setlocale from env result={s}", .{v});
         return;
     }
 
@@ -222,6 +220,7 @@ fn preferredLanguageFromCocoa(
 
 const c = @import("locale-c");
 const LC_ALL: c_int = c.LC_ALL;
+const LC_NUMERIC: c_int = c.LC_NUMERIC;
 const LC_ALL_MASK: c_int = c.LC_ALL_MASK;
 const locale_t = c.locale_t;
 const setlocale = c.setlocale;
@@ -229,4 +228,19 @@ const newlocale = c.newlocale;
 const freelocale = c.freelocale;
 
 extern "c" fn setenv(name: ?[*]const u8, value: ?[*]const u8, overwrite: c_int) c_int;
+extern "c" fn strtod(str: [*:0]const u8, endptr: ?*[*:0]const u8) f64;
 extern "c" fn unsetenv(name: ?[*]const u8) c_int;
+
+test "windows: UTF-8 locale keeps C number parsing" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    defer _ = setlocale(LC_ALL, "C");
+
+    // A locale with a decimal comma: "1.5" stops parsing at the dot.
+    if (setlocale(LC_ALL, "de-DE") == null) return error.SkipZigTest;
+    try std.testing.expectEqual(@as(f64, 1), strtod("1.5", null));
+
+    // What ensureLocale does on Windows.
+    try std.testing.expect(setlocale(LC_ALL, ".UTF8") != null);
+    _ = setlocale(LC_NUMERIC, "C");
+    try std.testing.expectEqual(@as(f64, 1.5), strtod("1.5", null));
+}

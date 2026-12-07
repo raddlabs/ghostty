@@ -681,6 +681,17 @@ const Subprocess = struct {
                 cfg.term;
             try env.put("TERM", term);
             try env.put("COLORTERM", "truecolor");
+
+            // Windows programs don't use LANG, but MSYS2, Git Bash, Cygwin
+            // and WSL do, and without it they fall back to the C locale.
+            // Derive it from the user's Windows locale, like the macOS app
+            // derives it from the system preferences.
+            if (env.get("LANG") == null) {
+                var lang_buf: [64]u8 = undefined;
+                if (internal_os.windows.langFromUserLocale(&lang_buf)) |lang| {
+                    try env.put("LANG", lang);
+                }
+            }
         } else if (cfg.resources_dir) |base| {
             try env.put("TERM", cfg.term);
             try env.put("COLORTERM", "truecolor");
