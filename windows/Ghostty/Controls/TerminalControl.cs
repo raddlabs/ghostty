@@ -265,6 +265,11 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         try
         {
             _presenter.Present(latest);
+            if (_dumpPath is { } path)
+            {
+                _dumpPath = null;
+                WriteBmp(path, latest);
+            }
         }
         catch (Exception ex)
         {
@@ -274,6 +279,39 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         {
             G.FrameFree(&latest);
         }
+    }
+
+    string? _dumpPath;
+
+    /// <summary>Save the next rendered frame as a BMP (test pipe).</summary>
+    public void DumpNextFrame(string path)
+    {
+        _dumpPath = path;
+        if (Surface != 0) G.SurfaceRefresh(Surface);
+    }
+
+    static unsafe void WriteBmp(string path, Frame frame)
+    {
+        int w = (int)frame.Width, h = (int)frame.Height, row = w * 4;
+        using var fs = File.Create(path);
+        using var bw = new BinaryWriter(fs);
+        bw.Write((ushort)0x4D42);
+        bw.Write(14 + 40 + row * h);
+        bw.Write(0);
+        bw.Write(14 + 40);
+        bw.Write(40);
+        bw.Write(w);
+        bw.Write(-h); // top-down
+        bw.Write((ushort)1);
+        bw.Write((ushort)32);
+        bw.Write(0); // BI_RGB
+        bw.Write(row * h);
+        bw.Write(2835);
+        bw.Write(2835);
+        bw.Write(0);
+        bw.Write(0);
+        for (int y = 0; y < h; y++)
+            bw.Write(new ReadOnlySpan<byte>((byte*)frame.Pixels + (long)y * frame.Stride, row));
     }
 
     // ---- Keyboard -----------------------------------------------------------------

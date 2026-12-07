@@ -450,14 +450,28 @@ const WindowsPty = struct {
         );
         if (result != windows.S_OK) return error.Unexpected;
 
+        // The pseudoconsole has duplicated the handles it needs. Close our
+        // copies of its ends so that if conhost goes away our reads see
+        // EOF/broken pipe instead of blocking forever on a pipe we keep
+        // open ourselves.
+        _ = windows.exp.kernel32.CloseHandle(pty.in_pipe_pty);
+        _ = windows.exp.kernel32.CloseHandle(pty.out_pipe_pty);
+        pty.in_pipe_pty = windows.INVALID_HANDLE_VALUE;
+        pty.out_pipe_pty = windows.INVALID_HANDLE_VALUE;
+
         pty.size = size;
         return pty;
     }
 
     pub fn deinit(self: *Pty) void {
-        _ = windows.exp.kernel32.CloseHandle(self.in_pipe_pty);
+        // Close our ends first: on older Windows, ClosePseudoConsole waits
+        // for its output to be drained, which can't happen once nobody
+        // reads, unless the read end is already closed.
+        if (self.in_pipe_pty != windows.INVALID_HANDLE_VALUE)
+            _ = windows.exp.kernel32.CloseHandle(self.in_pipe_pty);
         _ = windows.exp.kernel32.CloseHandle(self.in_pipe);
-        _ = windows.exp.kernel32.CloseHandle(self.out_pipe_pty);
+        if (self.out_pipe_pty != windows.INVALID_HANDLE_VALUE)
+            _ = windows.exp.kernel32.CloseHandle(self.out_pipe_pty);
         _ = windows.exp.kernel32.CloseHandle(self.out_pipe);
         _ = windows.exp.kernel32.ClosePseudoConsole(self.pseudo_console);
         self.* = undefined;

@@ -1832,11 +1832,25 @@ pub const ReadThread = struct {
                         // Check for a quit signal
                         .OPERATION_ABORTED => break,
 
+                        // The pseudoconsole closed its end (conhost exited
+                        // or was killed). Nothing more will arrive; process
+                        // exit is reported separately by the process watcher.
+                        .BROKEN_PIPE, .HANDLE_EOF, .PIPE_NOT_CONNECTED => {
+                            log.info("pty output closed err={}", .{err});
+                            return;
+                        },
+
                         else => {
-                            log.err("io reader error err={}", .{err});
-                            unreachable;
+                            log.err("io reader error, stopping reads err={}", .{err});
+                            return;
                         },
                     }
+                }
+
+                // A successful zero-byte read on a pipe means EOF.
+                if (n == 0) {
+                    log.info("pty output reached EOF", .{});
+                    return;
                 }
 
                 @call(.always_inline, termio.Termio.processOutput, .{ io, buf[0..n] });
@@ -1850,8 +1864,8 @@ pub const ReadThread = struct {
             var quit_bytes: windows.DWORD = 0;
             if (windows.exp.kernel32.PeekNamedPipe(quit, null, 0, null, &quit_bytes, null) == windows.FALSE) {
                 const err = windows.GetLastError();
-                log.err("quit pipe reader error err={}", .{err});
-                unreachable;
+                log.err("quit pipe reader error, stopping reads err={}", .{err});
+                return;
             }
 
             if (quit_bytes > 0) {
