@@ -188,6 +188,21 @@ internal static class TestPipe
                 Native.G.SurfaceMouseButton(terminal.Surface, Native.MouseState.Release, Native.MouseButton.Left, mods);
                 return Ok(new { });
             }
+            case "hover":
+            {
+                // hover <x> <y>: move the pointer (DIPs); returns the banner text.
+                if (terminal is null) return Error("no terminal");
+                var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var scale = terminal.XamlRoot?.RasterizationScale ?? 1.0;
+                double x = double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture) * scale;
+                double y = double.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture) * scale;
+                var hoverMods = parts.Skip(2).Contains("ctrl") ? Native.Mods.Ctrl : Native.Mods.None;
+                Native.G.SurfaceMousePos(terminal.Surface, x, y, hoverMods);
+                return Ok(new { });
+            }
+            case "banner":
+                if (terminal is null) return Error("no terminal");
+                return Ok(new { banner = terminal.LinkBannerText });
             case "urlcheck":
             {
                 // urlcheck <osc8|unknown> <url>: the link policy's decision.

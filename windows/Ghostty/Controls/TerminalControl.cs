@@ -276,7 +276,9 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
                 return true;
 
             case ActionTag.MouseOverLink:
-                HoverUrl = a.P0 == 0 ? null : Utf8.FromPtr(a.P0, (nuint)a.P1);
+                // libghostty applies link-previews before sending this.
+                HoverUrl = a.P0 == 0 || a.P1 == 0 ? null : Utf8.FromPtr(a.P0, (nuint)a.P1);
+                UpdateLinkBanner();
                 HoverUrlChanged?.Invoke(this);
                 return true;
 
@@ -479,9 +481,70 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         e.Handled = true;
     }
 
+    // ---- Link hover banner (port of macOS URLHoverBanner) -----------------
+
+    Border? _linkBanner;
+    TextBlock? _linkText;
+    Windows.Foundation.Point _pointer;
+
+    /// <summary>The banner text shown, if any (for tests).</summary>
+    public string? LinkBannerText => _linkBanner?.Visibility == Visibility.Visible ? _linkText?.Text : null;
+
+    void UpdateLinkBanner()
+    {
+        if (HoverUrl is null)
+        {
+            if (_linkBanner is not null) _linkBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (_linkBanner is null)
+        {
+            _linkText = new TextBlock
+            {
+                TextWrapping = TextWrapping.NoWrap,
+                FontSize = 12,
+            };
+            _linkBanner = new Border
+            {
+                Child = _linkText,
+                Padding = new Thickness(6, 3, 6, 3),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                IsHitTestVisible = false,
+            };
+            _panel.Children.Add(_linkBanner);
+        }
+        var bg = GhosttyHost.GetColor("background") ?? new ConfigColor { R = 0x28, G = 0x2c, B = 0x34 };
+        var fg = GhosttyHost.GetColor("foreground") ?? new ConfigColor { R = 0xff, G = 0xff, B = 0xff };
+        // A slightly lifted panel in the terminal's own colours.
+        bool dark = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) < 128;
+        byte Lift(byte v) => (byte)Math.Clamp(v + (dark ? 24 : -16), 0, 255);
+        _linkBanner.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(240, Lift(bg.R), Lift(bg.G), Lift(bg.B)));
+        _linkText!.Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, fg.R, fg.G, fg.B));
+        _linkText.Text = MiddleTruncate(UntrustedUrl.Display(HoverUrl), 160);
+        _linkBanner.MaxWidth = Math.Max(120, ActualWidth * 0.8);
+        _linkBanner.Visibility = Visibility.Visible;
+        PlaceLinkBanner();
+    }
+
+    /// <summary>Bottom-left, or bottom-right while the pointer is over it.</summary>
+    void PlaceLinkBanner()
+    {
+        if (_linkBanner is null || _linkBanner.Visibility != Visibility.Visible) return;
+        _linkBanner.Measure(new Windows.Foundation.Size(_linkBanner.MaxWidth, double.PositiveInfinity));
+        var size = _linkBanner.DesiredSize;
+        bool overLeft = _pointer.X <= size.Width && _pointer.Y >= ActualHeight - size.Height;
+        _linkBanner.HorizontalAlignment = overLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        _linkBanner.CornerRadius = overLeft ? new CornerRadius(6, 0, 0, 0) : new CornerRadius(0, 6, 0, 0);
+    }
+
+    static string MiddleTruncate(string s, int max) =>
+        s.Length <= max ? s : string.Concat(s.AsSpan(0, max / 2 - 1), "…", s.AsSpan(s.Length - (max / 2 - 1)));
+
     void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (Surface == 0) return;
+        _pointer = e.GetCurrentPoint(this).Position;
+        PlaceLinkBanner();
         var kind = e.GetCurrentPoint(_panel).Properties.PointerUpdateKind;
         if (kind != PointerUpdateKind.Other)
             SendButton(e); // a second button changed during a drag
