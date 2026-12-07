@@ -180,12 +180,9 @@ internal static class TestPipe
                         "alt" => Native.Mods.Alt,
                         _ => Native.Mods.None,
                     };
-                var scale = terminal.XamlRoot?.RasterizationScale ?? 1.0;
-                double x = double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture) * scale;
-                double y = double.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture) * scale;
-                Native.G.SurfaceMousePos(terminal.Surface, x, y, mods);
-                Native.G.SurfaceMouseButton(terminal.Surface, Native.MouseState.Press, Native.MouseButton.Left, mods);
-                Native.G.SurfaceMouseButton(terminal.Surface, Native.MouseState.Release, Native.MouseButton.Left, mods);
+                var at = Point(parts[0], parts[1]);
+                terminal.SendMouseButton(at, Native.MouseButton.Left, true, mods);
+                terminal.SendMouseButton(at, Native.MouseButton.Left, false, mods);
                 return Ok(new { });
             }
             case "hover":
@@ -193,16 +190,48 @@ internal static class TestPipe
                 // hover <x> <y>: move the pointer (DIPs); returns the banner text.
                 if (terminal is null) return Error("no terminal");
                 var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                var scale = terminal.XamlRoot?.RasterizationScale ?? 1.0;
-                double x = double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture) * scale;
-                double y = double.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture) * scale;
                 var hoverMods = parts.Skip(2).Contains("ctrl") ? Native.Mods.Ctrl : Native.Mods.None;
-                Native.G.SurfaceMousePos(terminal.Surface, x, y, hoverMods);
-                return Ok(new { });
+                terminal.SendMousePos(Point(parts[0], parts[1]), hoverMods);
+                return Ok(new { banner = terminal.LinkBannerText });
             }
             case "banner":
                 if (terminal is null) return Error("no terminal");
                 return Ok(new { banner = terminal.LinkBannerText });
+            case "key":
+            {
+                // key <vk> [ctrl] [shift] [alt] [altgr] [super] [down|up]
+                // <vk> is a Windows.System.VirtualKey name (A, Number1, Enter,
+                // F5, Left...) or a number (0x41). The text is what the current
+                // layout produces for that key and modifiers.
+                if (terminal is null) return Error("no terminal");
+                var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 0) return Error("usage: key <vk> [mods] [down|up]");
+                Windows.System.VirtualKey vk;
+                if (parts[0].StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+                    vk = (Windows.System.VirtualKey)Convert.ToInt32(parts[0], 16);
+                else if (!Enum.TryParse(parts[0], true, out vk))
+                    return Error($"unknown key {parts[0]}");
+                var mods = Native.Mods.None;
+                bool down = true, up = true;
+                foreach (var m in parts.Skip(1))
+                {
+                    switch (m)
+                    {
+                        case "ctrl": mods |= Native.Mods.Ctrl; break;
+                        case "shift": mods |= Native.Mods.Shift; break;
+                        case "alt": mods |= Native.Mods.Alt; break;
+                        case "altgr": mods |= Native.Mods.Ctrl | Native.Mods.Alt | Native.Mods.AltRight; break;
+                        case "super": mods |= Native.Mods.Super; break;
+                        case "down": up = false; break;
+                        case "up": down = false; break;
+                        default: return Error($"unknown modifier {m}");
+                    }
+                }
+                var text = Input.KeyInput.TextFor(vk, mods);
+                if (down) terminal.SendKey(Native.InputAction.Press, vk, 0, false, mods, text);
+                if (up) terminal.SendKey(Native.InputAction.Release, vk, 0, false, mods, null);
+                return Ok(new { text });
+            }
             case "urlcheck":
             {
                 // urlcheck <osc8|unknown> <url>: the link policy's decision.
@@ -236,6 +265,16 @@ internal static class TestPipe
         hwnd = w.Hwnd.ToInt64(),
         title = w.Title,
         focused = WindowManager.Focused == w,
+        presenter = w.AppWindow.Presenter.Kind.ToString(),
+        maximized = w.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Maximized },
+        floating = w.IsFloating,
+        decorated = w.HasDecorations,
+        theme = w.ThemeName,
+        size = new { w.AppWindow.Size.Width, w.AppWindow.Size.Height },
+        clientSize = new { w.AppWindow.ClientSize.Width, w.AppWindow.ClientSize.Height },
+        minSize = w.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op
+            ? new { Width = op.PreferredMinimumWidth, Height = op.PreferredMinimumHeight }
+            : null,
         activeTab = w.ActiveTab is null ? -1 : w.Tabs.ToList().IndexOf(w.ActiveTab),
         tabs = w.Tabs.Select(t => new
         {
@@ -252,6 +291,10 @@ internal static class TestPipe
             }).ToArray(),
         }).ToArray(),
     };
+
+    static Windows.Foundation.Point Point(string x, string y) => new(
+        double.Parse(x, System.Globalization.CultureInfo.InvariantCulture),
+        double.Parse(y, System.Globalization.CultureInfo.InvariantCulture));
 
     static string Unescape(string s) => s
         .Replace("\\n", "\r")

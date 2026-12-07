@@ -203,7 +203,12 @@ internal static unsafe class GhosttyHost
         {
             if (target.Tag == TargetTag.Surface)
             {
+                // Actions raised inside ghostty_surface_new (INITIAL_SIZE,
+                // SIZE_LIMIT, ...) arrive before Register, so fall back to
+                // the surface's userdata (our GCHandle).
                 var host = Find(target.Surface);
+                if (host is null && Lookup(G.SurfaceUserdata(target.Surface)) is { IsCreating: true } creating)
+                    host = creating;
                 if (host is null) return 0;
                 return host.HandleAction(action) ? (byte)1 : (byte)0;
             }
@@ -325,6 +330,9 @@ internal static unsafe class GhosttyHost
 internal interface ITerminalSurfaceHost
 {
     nint Surface { get; }
+
+    /// <summary>True only while ghostty_surface_new is running for this host.</summary>
+    bool IsCreating { get; }
     bool HandleAction(GhosttyActionValue action);
     void CloseRequested(bool processAlive);
     Microsoft.UI.Xaml.XamlRoot? XamlRoot { get; }

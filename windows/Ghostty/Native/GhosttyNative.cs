@@ -353,6 +353,9 @@ internal static unsafe partial class G
     [LibraryImport(Lib, EntryPoint = "ghostty_init")]
     public static partial int Init(nuint argc, byte** argv);
 
+    [LibraryImport(Lib, EntryPoint = "ghostty_surface_userdata")]
+    public static partial nint SurfaceUserdata(nint surface);
+
     [LibraryImport(Lib, EntryPoint = "ghostty_config_new")]
     public static partial nint ConfigNew();
 

@@ -41,6 +41,7 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     double _scale = 1;
 
     public nint Surface { get; private set; }
+    public bool IsCreating { get; private set; }
     public ITerminalOwner Owner { get; set; }
     public string Title { get; private set; } = "Ghostty";
     public string? Pwd { get; private set; }
@@ -115,7 +116,9 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         {
             if (cmd != 0) config.Command = cmd;
             if (wd != 0) config.WorkingDirectory = wd;
-            Surface = G.SurfaceNew(GhosttyHost.App, &config);
+            IsCreating = true;
+            try { Surface = G.SurfaceNew(GhosttyHost.App, &config); }
+            finally { IsCreating = false; }
         }
         finally
         {
@@ -401,7 +404,18 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
             text = t;
         }
 
-        var key = KeyInput.Build(action, vk, status.ScanCode, status.IsExtendedKey, mods, text, out bool hasText);
+        SendKey(action, vk, status.ScanCode, status.IsExtendedKey, mods, text);
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Send one key event to libghostty. The keyboard handlers call this with
+    /// what Windows delivered; the test pipe calls it with injected values.
+    /// </summary>
+    public unsafe void SendKey(InputAction action, VirtualKey vk, uint scanCode, bool extended, Mods mods, string? text)
+    {
+        if (Surface == 0) return;
+        var key = KeyInput.Build(action, vk, scanCode, extended, mods, text, out bool hasText);
         if (hasText)
         {
             var bytes = Encoding.UTF8.GetBytes(text! + "\0");
@@ -415,8 +429,6 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         {
             G.SurfaceKey(Surface, key);
         }
-
-        e.Handled = true;
     }
 
     unsafe void OnCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs e)
@@ -456,19 +468,30 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         return MouseButton.Unknown;
     }
 
-    void SendPos(PointerRoutedEventArgs e, Mods mods)
+    bool SendButton(PointerRoutedEventArgs e)
     {
-        var p = e.GetCurrentPoint(_panel).Position;
+        var point = e.GetCurrentPoint(_panel);
+        var button = ButtonFor(point.Properties.PointerUpdateKind, out bool pressed);
+        if (button == MouseButton.Unknown) return false;
+        return SendMouseButton(point.Position, button, pressed, KeyInput.CurrentMods());
+    }
+
+    /// <summary>The pointer moved to <paramref name="p"/> (DIPs from the
+    /// terminal's top-left). Used by the pointer handlers and the test pipe.</summary>
+    public void SendMousePos(Windows.Foundation.Point p, Mods mods)
+    {
+        if (Surface == 0) return;
+        _pointer = p;
+        PlaceLinkBanner();
         G.SurfaceMousePos(Surface, p.X, p.Y, mods);
     }
 
-    bool SendButton(PointerRoutedEventArgs e)
+    /// <summary>A button changed at <paramref name="p"/>. Returns whether
+    /// libghostty consumed it.</summary>
+    public bool SendMouseButton(Windows.Foundation.Point p, MouseButton button, bool pressed, Mods mods)
     {
-        var kind = e.GetCurrentPoint(_panel).Properties.PointerUpdateKind;
-        var button = ButtonFor(kind, out bool pressed);
-        if (button == MouseButton.Unknown) return false;
-        var mods = KeyInput.CurrentMods();
-        SendPos(e, mods);
+        if (Surface == 0) return false;
+        SendMousePos(p, mods);
         return G.SurfaceMouseButton(Surface, pressed ? MouseState.Press : MouseState.Release, button, mods) != 0;
     }
 
@@ -543,13 +566,11 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (Surface == 0) return;
-        _pointer = e.GetCurrentPoint(this).Position;
-        PlaceLinkBanner();
-        var kind = e.GetCurrentPoint(_panel).Properties.PointerUpdateKind;
-        if (kind != PointerUpdateKind.Other)
+        var point = e.GetCurrentPoint(_panel);
+        if (point.Properties.PointerUpdateKind != PointerUpdateKind.Other)
             SendButton(e); // a second button changed during a drag
         else
-            SendPos(e, KeyInput.CurrentMods());
+            SendMousePos(point.Position, KeyInput.CurrentMods());
         e.Handled = true;
     }
 

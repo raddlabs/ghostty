@@ -316,7 +316,10 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     public void ResetWindowSize()
     {
+        // Leave maximized or full screen first, as macOS does.
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } op) op.Restore();
         if (_initialSize is { } s) ResizeForContent(s.W, s.H);
+        else if (_defaultSize.Width > 0) AppWindow.Resize(_defaultSize);
     }
 
     /// <summary>FLOAT_WINDOW: 0 on, 1 off, 2 toggle.</summary>
@@ -418,8 +421,13 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         // A sensible default similar to the Mac's (80x24 plus chrome); the
         // INITIAL_SIZE action from libghostty refines this.
         var scale = DpiScale();
-        AppWindow.Resize(new SizeInt32((int)(900 * scale), (int)(560 * scale)));
+        _defaultSize = new SizeInt32((int)(900 * scale), (int)(560 * scale));
+        AppWindow.Resize(_defaultSize);
     }
+
+    /// <summary>The window's starting size when INITIAL_SIZE never arrives
+    /// (no window-width/height configured).</summary>
+    SizeInt32 _defaultSize;
 
     double DpiScale() => GetDpiForWindow(Hwnd) / 96.0;
 

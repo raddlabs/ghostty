@@ -124,6 +124,30 @@ internal static partial class KeyInput
     }
 
     /// <summary>
+    /// The text the current layout produces for <paramref name="vk"/> with
+    /// <paramref name="mods"/> held, as TranslateMessage would deliver it.
+    /// Used to inject keys without real keyboard input (test pipe).
+    /// </summary>
+    public static unsafe string? TextFor(VirtualKey vk, Mods mods)
+    {
+        byte* state = stackalloc byte[256];
+        for (int i = 0; i < 256; i++) state[i] = 0;
+        if ((mods & Mods.Shift) != 0) state[0x10] = state[0xA0] = 0x80;
+        if ((mods & Mods.Ctrl) != 0) state[0x11] = state[0xA2] = 0x80;
+        if ((mods & Mods.Alt) != 0)
+        {
+            state[0x12] = 0x80;
+            state[(mods & Mods.AltRight) != 0 ? 0xA5 : 0xA4] = 0x80;
+        }
+        if ((mods & Mods.Caps) != 0) state[0x14] = 0x01;
+        char* buf = stackalloc char[8];
+        var hkl = GetKeyboardLayout(0);
+        uint scan = MapVirtualKeyExW((uint)vk, 0, hkl);
+        int n = ToUnicodeEx((uint)vk, scan, state, buf, 8, 0x4, hkl);
+        return n <= 0 ? null : new string(buf, 0, n);
+    }
+
+    /// <summary>
     /// Build a key event. Control characters are dropped from the text, as
     /// the macOS app does: libghostty encodes ctrl sequences itself.
     /// </summary>
