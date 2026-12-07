@@ -1539,11 +1539,6 @@ pub const StreamHandler = struct {
             return;
         }
 
-        if (builtin.target.os.tag == .windows) {
-            log.warn("reportPwd unimplemented on windows", .{});
-            return;
-        }
-
         // Attempt to parse this file-style URI using options appropriate
         // for this OSC 7 context (e.g. kitty-shell-cwd expects the full,
         // unencoded path).
@@ -1564,7 +1559,9 @@ pub const StreamHandler = struct {
 
         var host_buffer: [std.Io.net.HostName.max_len]u8 = undefined;
         const host = osc7Host(uri, &host_buffer) catch |err| switch (err) {
-            error.UriMissingHost => {
+            // On Windows, file:///C:/path (no host) is the standard form of
+            // a local file URI (RFC 8089), so treat it as local.
+            error.UriMissingHost => if (comptime builtin.target.os.tag == .windows) "" else {
                 log.warn("OSC 7 uri must contain a hostname: {}", .{err});
                 return;
             },
@@ -1577,7 +1574,9 @@ pub const StreamHandler = struct {
         // OSC 7 is a little sketchy because anyone can send any value from
         // any host (such an SSH session). The best practice terminals follow
         // is to valid the hostname to be local.
-        const host_valid = internal_os.hostname.isLocal(host) catch |err| switch (err) {
+        const host_valid = ((comptime builtin.target.os.tag == .windows) and
+            (host.len == 0 or isWslHost(host))) or
+            internal_os.hostname.isLocal(host) catch |err| switch (err) {
             error.PermissionDenied,
             error.Unexpected,
             => {
@@ -1596,7 +1595,17 @@ pub const StreamHandler = struct {
         var stack_alloc_buf: [1024]u8 = undefined;
         var stack_alloc: std.heap.BufferFirstAllocator = .init(&stack_alloc_buf, arena_alloc.allocator());
         defer arena_alloc.deinit();
-        const path = try uri.path.toRawMaybeAlloc(stack_alloc.allocator());
+        const raw_path = try uri.path.toRawMaybeAlloc(stack_alloc.allocator());
+
+        // Windows: turn the URI path into a Windows path. Paths we can't
+        // map (e.g. a Linux path from a WSL shell that reports its own
+        // hostname) are kept as-is for the title; Exec ignores a working
+        // directory it can't access, so a new tab still starts.
+        var win_buf: [1024]u8 = undefined;
+        const path = if (comptime builtin.target.os.tag == .windows)
+            windowsOsc7Path(host, raw_path, &win_buf) orelse raw_path
+        else
+            raw_path;
 
         log.debug("terminal pwd: {s}", .{path});
         try self.terminal.setPwd(path);
@@ -1964,6 +1973,98 @@ pub const StreamHandler = struct {
 /// `internal_os.hostname.isLocal`), and local hostnames are often not
 /// valid RFC 1123 hostnames: macOS allows names like "Foo's MacBook Pro",
 /// some systems use underscores, and some report a MAC address.
+fn isWslHost(host: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(host, "wsl$") or
+        std.ascii.eqlIgnoreCase(host, "wsl.localhost");
+}
+
+/// Convert the host and (unescaped) path of an OSC 7 URI to a Windows
+/// path, or null if the path is not a Windows path we can map:
+///
+///   file://host/C:/Users/me      -> C:\Users\me
+///   file:///C:/Users/me          -> C:\Users\me
+///   kitty-shell-cwd://host/C:\x  -> C:\x
+///   file://host/mnt/c/Users/me   -> C:\Users\me   (WSL shells)
+///   file://wsl.localhost/Ubuntu/home/me -> \\wsl.localhost\Ubuntu\home\me
+///   file://wsl$/Ubuntu/home/me   -> \\wsl$\Ubuntu\home\me
+fn windowsOsc7Path(host: []const u8, path: []const u8, buf: []u8) ?[]const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    if (isWslHost(host)) {
+        if (path.len < 2 or (path[0] != '/' and path[0] != '\\')) return null;
+        w.print("\\\\{s}", .{host}) catch return null;
+        writeBackslashed(&w, path) catch return null;
+        return w.buffered();
+    }
+
+    // Drive-letter paths, with or without the leading slash.
+    const p = if (path.len >= 3 and (path[0] == '/' or path[0] == '\\') and
+        std.ascii.isAlphabetic(path[1]) and path[2] == ':') path[1..] else path;
+    if (p.len >= 2 and std.ascii.isAlphabetic(p[0]) and p[1] == ':') {
+        if (p.len > 2 and p[2] != '/' and p[2] != '\\') return null;
+        w.writeByte(std.ascii.toUpper(p[0])) catch return null;
+        w.writeByte(':') catch return null;
+        if (p.len <= 3) {
+            w.writeByte('\\') catch return null;
+        } else {
+            writeBackslashed(&w, p[2..]) catch return null;
+        }
+        return w.buffered();
+    }
+
+    // WSL's view of a Windows drive: /mnt/c/... -> C:\...
+    if (std.mem.startsWith(u8, path, "/mnt/") and path.len >= 6 and
+        std.ascii.isAlphabetic(path[5]) and (path.len == 6 or path[6] == '/'))
+    {
+        w.writeByte(std.ascii.toUpper(path[5])) catch return null;
+        w.writeByte(':') catch return null;
+        if (path.len <= 7) {
+            w.writeByte('\\') catch return null;
+        } else {
+            writeBackslashed(&w, path[6..]) catch return null;
+        }
+        return w.buffered();
+    }
+
+    return null;
+}
+
+/// Write a path with forward slashes turned into backslashes and any
+/// trailing separator dropped (except a lone root).
+fn writeBackslashed(w: *std.Io.Writer, path: []const u8) !void {
+    var end = path.len;
+    while (end > 1 and (path[end - 1] == '/' or path[end - 1] == '\\')) end -= 1;
+    for (path[0..end]) |c| try w.writeByte(if (c == '/') '\\' else c);
+}
+
+test windowsOsc7Path {
+    const testing = std.testing;
+    var buf: [256]u8 = undefined;
+    const cases = [_]struct { []const u8, []const u8, ?[]const u8 }{
+        .{ "HOST", "/C:/Users/me", "C:\\Users\\me" },
+        .{ "", "/c:/Users/me/", "C:\\Users\\me" },
+        .{ "HOST", "/D:/", "D:\\" },
+        .{ "HOST", "/D:", "D:\\" },
+        .{ "HOST", "C:\\Program Files\\x", "C:\\Program Files\\x" },
+        .{ "HOST", "/C:/Program Files/My App", "C:\\Program Files\\My App" },
+        .{ "HOST", "/mnt/c/Users/me", "C:\\Users\\me" },
+        .{ "HOST", "/mnt/d", "D:\\" },
+        .{ "wsl.localhost", "/Ubuntu/home/me", "\\\\wsl.localhost\\Ubuntu\\home\\me" },
+        .{ "WSL$", "/Ubuntu/home/me/", "\\\\WSL$\\Ubuntu\\home\\me" },
+        .{ "HOST", "/home/me", null },
+        .{ "HOST", "/mnt/cdrom/x", null },
+        .{ "HOST", "/C:foo", null },
+        .{ "wsl.localhost", "", null },
+    };
+    for (cases) |case| {
+        const got = windowsOsc7Path(case[0], case[1], &buf);
+        if (case[2]) |want| {
+            try testing.expectEqualStrings(want, got orelse return error.TestUnexpectedNull);
+        } else {
+            try testing.expect(got == null);
+        }
+    }
+}
+
 fn osc7Host(
     uri: std.Uri,
     buffer: *[std.Io.net.HostName.max_len]u8,

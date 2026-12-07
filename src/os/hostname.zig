@@ -10,6 +10,13 @@ pub const LocalHostnameValidationError = error{
 /// Checks if a hostname is local to the current machine. This matches
 /// both "localhost" and the current hostname of the machine (as returned
 /// by `gethostname`).
+const ComputerNameDnsHostname: c_int = 1;
+extern "kernel32" fn GetComputerNameExA(
+    name_type: c_int,
+    buffer: [*]u8,
+    size: *u32,
+) callconv(.winapi) std.os.windows.BOOL;
+
 pub fn isLocal(hostname: []const u8) LocalHostnameValidationError!bool {
     // A 'localhost' hostname is always considered local.
     if (std.mem.eql(u8, "localhost", hostname)) return true;
@@ -17,12 +24,18 @@ pub fn isLocal(hostname: []const u8) LocalHostnameValidationError!bool {
     // If hostname is not "localhost" it must match our hostname.
     switch (builtin.target.os.tag) {
         .windows => {
+            // Windows hostnames are case-insensitive, and shells report
+            // either the NetBIOS name ($env:COMPUTERNAME, upper case) or
+            // the DNS host name (`hostname`), so accept both.
             const windows = @import("windows.zig");
             var buf: [256:0]u8 = undefined;
             var nSize: windows.DWORD = buf.len;
-            if (windows.exp.kernel32.GetComputerNameA(&buf, &nSize) == windows.FALSE) return false;
-            const ourHostname = buf[0..nSize];
-            return std.mem.eql(u8, hostname, ourHostname);
+            if (windows.exp.kernel32.GetComputerNameA(&buf, &nSize) != windows.FALSE and
+                std.ascii.eqlIgnoreCase(hostname, buf[0..nSize])) return true;
+            nSize = buf.len;
+            if (GetComputerNameExA(ComputerNameDnsHostname, &buf, &nSize) != windows.FALSE and
+                std.ascii.eqlIgnoreCase(hostname, buf[0..nSize])) return true;
+            return false;
         },
         else => {
             var buf: [posix.HOST_NAME_MAX]u8 = undefined;

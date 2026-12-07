@@ -182,6 +182,7 @@ internal static class TestPipe
             panes = t.Terminals.Select(x => new
             {
                 title = x.Title,
+                pwd = x.Pwd,
                 focused = t.Focused == x,
                 surface = x.Surface != 0,
                 width = Math.Round(x.ActualWidth),
