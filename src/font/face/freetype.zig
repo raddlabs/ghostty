@@ -165,12 +165,19 @@ pub const Face = struct {
                 const string = entry.string[0..entry.string_len];
                 // There are other encodings that are something other than UTF-8
                 // but this is one we've seen "in the wild" so far.
-                if (entry.platform_id == freetype.c.TT_PLATFORM_MICROSOFT and entry.encoding_id == freetype.c.TT_MS_ID_UNICODE_CS) skip: {
+                // Unicode-platform names and Microsoft Unicode names are
+                // UTF-16BE (Windows fonts often list a Unicode-platform name
+                // first). Decode byte-wise: the string may be unaligned.
+                const utf16be = entry.platform_id == freetype.c.TT_PLATFORM_APPLE_UNICODE or
+                    (entry.platform_id == freetype.c.TT_PLATFORM_MICROSOFT and
+                        (entry.encoding_id == freetype.c.TT_MS_ID_UNICODE_CS or
+                            entry.encoding_id == freetype.c.TT_MS_ID_UCS_4));
+                if (utf16be) skip: {
                     if (string.len % 2 != 0) break :skip;
                     if (string.len > 1024) break :skip;
                     var tmp: [512]u16 = undefined;
                     const max = string.len / 2;
-                    for (@as([]const u16, @ptrCast(@alignCast(string))), 0..) |c, j| tmp[j] = @byteSwap(c);
+                    for (0..max) |j| tmp[j] = (@as(u16, string[2 * j]) << 8) | string[2 * j + 1];
                     const len = std.unicode.utf16LeToUtf8(buf, tmp[0..max]) catch return string;
                     return buf[0..len];
                 }

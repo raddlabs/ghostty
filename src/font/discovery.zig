@@ -978,21 +978,21 @@ pub const CoreText = struct {
     };
 };
 
-/// Windows font discovery. Enumerates font files in the system and
-/// per-user font directories and matches them to a descriptor via
-/// FreeType's family_name field (with a fallback to the SFNT name
-/// table when family_name is missing).
-///
-/// No external service is used; each discover() call walks the
-/// directories, opening candidate files with FreeType only as needed.
-/// For typical Windows installations (~300 fonts) a name query is in
-/// the tens of milliseconds. A codepoint fallback query may be
-/// noticeably slower because every candidate has to be opened to
-/// probe its CMap.
+/// Windows font discovery, backed by a process-wide index of the installed
+/// fonts (see windows_index.zig). Candidates are scored like the CoreText
+/// backend: codepoint coverage, then (for CJK text) the user's locale, then
+/// monospace, style, italic and weight, then glyph count.
 pub const Windows = struct {
     lib: Library,
 
+    const windows_index = @import("windows_index.zig");
+
+    /// At most this many candidates are returned per query; callers almost
+    /// always take the first.
+    const max_candidates = 32;
+
     pub fn init(lib: Library) Windows {
+        if (!builtin.is_test) windows_index.prewarm();
         return .{ .lib = lib };
     }
 
@@ -1005,16 +1005,22 @@ pub const Windows = struct {
         alloc: Allocator,
         desc: Descriptor,
     ) !DiscoverIterator {
+        var collect: Collect = .{
+            .alloc = alloc,
+            .desc = &desc,
+            .cjk = if (desc.codepoint != 0 and windows_index.isCjk(desc.codepoint))
+                windows_index.userCjkPreference()
+            else
+                .none,
+        };
+        errdefer collect.deinitList();
+        try windows_index.with(desc.codepoint != 0, &collect, Collect.run);
+
         return .{
             .alloc = alloc,
             .lib = self.lib,
-            .desc = desc,
             .variations = desc.variations,
-            .state = .system,
-            .dir = null,
-            .iter = null,
-            .system_path = null,
-            .user_path = null,
+            .candidates = try collect.list.toOwnedSlice(alloc),
         };
     }
 
@@ -1028,212 +1034,161 @@ pub const Windows = struct {
         return self.discover(alloc, desc);
     }
 
-    pub const DiscoverIterator = struct {
+    const Candidate = struct {
+        path: [:0]const u8,
+        face_index: i32,
+        score: Score.Backing,
+    };
+
+    /// Collects and sorts candidates while the index is locked. Paths are
+    /// copied out since the index may be rebuilt after we unlock.
+    const Collect = struct {
         alloc: Allocator,
-        lib: Library,
-        desc: Descriptor,
-        variations: []const Variation,
-        state: State,
-        dir: ?std.Io.Dir,
-        iter: ?std.Io.Dir.Iterator,
-        system_path: ?[:0]const u8,
-        user_path: ?[:0]const u8,
+        desc: *const Descriptor,
+        cjk: windows_index.CjkPreference,
+        list: std.ArrayList(Candidate) = .empty,
 
-        const State = enum { system, user, done };
-
-        pub fn deinit(self: *DiscoverIterator) void {
-            if (self.dir) |*d| d.close(global.io());
-            if (self.system_path) |p| self.alloc.free(p);
-            if (self.user_path) |p| self.alloc.free(p);
-            self.* = undefined;
+        fn deinitList(self: *Collect) void {
+            for (self.list.items) |cand| self.alloc.free(cand.path);
+            self.list.deinit(self.alloc);
         }
 
-        pub fn next(self: *DiscoverIterator) !?DeferredFace {
-            while (true) {
-                // Ensure we have a directory iterator for the current state.
-                if (self.iter == null) {
-                    switch (self.state) {
-                        .system => {
-                            const path = self.systemFontsPath() orelse {
-                                self.state = .user;
-                                continue;
-                            };
-                            self.system_path = path;
-                            self.dir = std.Io.Dir.openDirAbsolute(
-                                global.io(),
-                                path,
-                                .{ .iterate = true },
-                            ) catch {
-                                self.state = .user;
-                                continue;
-                            };
-                            self.iter = self.dir.?.iterate();
-                        },
-                        .user => {
-                            const path = self.userFontsPath() orelse {
-                                self.state = .done;
-                                continue;
-                            };
-                            self.user_path = path;
-                            self.dir = std.Io.Dir.openDirAbsolute(
-                                global.io(),
-                                path,
-                                .{ .iterate = true },
-                            ) catch {
-                                self.state = .done;
-                                continue;
-                            };
-                            self.iter = self.dir.?.iterate();
-                        },
-                        .done => return null,
-                    }
+        fn run(idx: *windows_index.Index, self: *Collect) !void {
+            const desc = self.desc;
+            var scored: std.ArrayList(struct { *const windows_index.Entry, Score.Backing }) = .empty;
+            defer scored.deinit(self.alloc);
+
+            // A family lookup for a style (bold, italic) only returns faces
+            // of that style. Returning the closest face instead would put
+            // an upright face in the italic slot; with nothing returned,
+            // the collection synthesizes the style (font-synthetic-style).
+            // An explicit style name or variations opt out of this.
+            const strict_style = desc.family != null and desc.codepoint == 0 and
+                desc.style == null and desc.variations.len == 0;
+
+            for (idx.entries) |*e| {
+                if (desc.family) |family| if (!e.familyMatches(family)) continue;
+                if (strict_style) {
+                    if (e.italic != desc.italic) continue;
+                    if (desc.bold and e.weight < 600) continue;
                 }
-
-                const entry = (self.iter.?.next(global.io()) catch null) orelse {
-                    // Finished this directory; advance state.
-                    if (self.dir) |*d| d.close(global.io());
-                    self.dir = null;
-                    self.iter = null;
-                    self.state = switch (self.state) {
-                        .system => .user,
-                        .user => .done,
-                        .done => .done,
-                    };
-                    continue;
-                };
-
-                if (entry.kind != .file) continue;
-                if (!isFontFile(entry.name)) continue;
-
-                if (try self.tryMatch(entry.name)) |face| return face;
+                if (desc.codepoint != 0 and !e.hasCodepoint(desc.codepoint)) continue;
+                try scored.append(self.alloc, .{ e, Score.score(desc, e, self.cjk).int() });
             }
-        }
 
-        /// Build the system fonts directory from %SYSTEMROOT%. Returns null
-        /// if SYSTEMROOT is unset, which shouldn't happen on a healthy
-        /// Windows install but we just skip the directory rather than
-        /// falling back to a hardcoded drive letter.
-        fn systemFontsPath(self: *DiscoverIterator) ?[:0]const u8 {
-            const systemroot = global.environ().getAlloc(
-                self.alloc,
-                "SYSTEMROOT",
-            ) catch return null;
-            defer self.alloc.free(systemroot);
-            return self.alloc.printSentinel(
-                "{s}\\Fonts",
-                .{systemroot},
-                0,
-            ) catch null;
-        }
-
-        fn userFontsPath(self: *DiscoverIterator) ?[:0]const u8 {
-            const local_appdata = global.environ().getAlloc(
-                self.alloc,
-                "LOCALAPPDATA",
-            ) catch return null;
-            defer self.alloc.free(local_appdata);
-            return self.alloc.printSentinel(
-                "{s}\\Microsoft\\Windows\\Fonts",
-                .{local_appdata},
-                0,
-            ) catch null;
-        }
-
-        fn tryMatch(
-            self: *DiscoverIterator,
-            name: []const u8,
-        ) !?DeferredFace {
-            const dir_path = switch (self.state) {
-                .system => self.system_path.?,
-                .user => self.user_path.?,
-                .done => return null,
-            };
-
-            var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
-            const full_path = std.mem.printSentinel(
-                &path_buf,
-                "{s}\\{s}",
-                .{ dir_path, name },
-                0,
-            ) catch return null;
-
-            const is_ttc = std.ascii.endsWithIgnoreCase(name, ".ttc");
-            const max_faces: i32 = if (is_ttc) 16 else 1;
-
-            // Probe each face in the file.
-            var face_index: i32 = 0;
-            while (face_index < max_faces) : (face_index += 1) {
-                var face = Face.initFile(
-                    self.lib,
-                    full_path,
-                    face_index,
-                    .{ .size = .{ .points = 12 } },
-                ) catch break;
-
-                if (self.matches(&face)) {
-                    return try self.makeDeferred(face, full_path, face_index);
+            std.mem.sortUnstable(@TypeOf(scored.items[0]), scored.items, {}, struct {
+                fn lessThan(_: void, a: @TypeOf(scored.items[0]), b: @TypeOf(scored.items[0])) bool {
+                    return a[1] > b[1];
                 }
+            }.lessThan);
 
-                face.deinit();
+            for (scored.items[0..@min(scored.items.len, max_candidates)]) |item| {
+                const path = try self.alloc.dupeSentinel(u8, item[0].path, 0);
+                errdefer self.alloc.free(path);
+                try self.list.append(self.alloc, .{
+                    .path = path,
+                    .face_index = item[0].face_index,
+                    .score = item[1],
+                });
             }
+        }
+    };
 
-            return null;
+    /// Like CoreText.Score: fields in increasing order of precedence.
+    const Score = packed struct {
+        const Backing = @typeInfo(@This()).@"struct".backing_integer.?;
+
+        glyph_count: u16 = 0,
+        /// How close the weight is to 400 (regular) or 700 (bold).
+        weight_closeness: u8 = 0,
+        fuzzy_style: bool = false,
+        bold: bool = false,
+        italic: bool = false,
+        exact_style: bool = false,
+        monospace: bool = false,
+        /// For CJK text, a face for the user's language (Japanese text
+        /// should use a Japanese font, not a Chinese one).
+        cjk_locale: bool = false,
+        codepoint: bool = false,
+
+        fn int(self: Score) Backing {
+            return @bitCast(self);
         }
 
-        /// Check whether the given face matches the descriptor.
-        fn matches(self: *const DiscoverIterator, face: *Face) bool {
-            if (self.desc.family) |family| {
-                if (!familyMatches(face, family)) return false;
-            }
-            if (self.desc.codepoint != 0) {
-                if (face.glyphIndex(self.desc.codepoint) == null) return false;
-            }
-            return true;
-        }
-
-        fn makeDeferred(
-            self: *DiscoverIterator,
-            face: Face,
-            full_path: []const u8,
-            face_index: i32,
-        ) !DeferredFace {
-            const path_owned = try self.alloc.dupeSentinel(u8, full_path, 0);
-            errdefer self.alloc.free(path_owned);
-
-            const presentation: Presentation =
-                if (face.hasColor()) .emoji else .text;
-
-            return DeferredFace{
-                .win = .{
-                    .path = path_owned,
-                    .face_index = face_index,
-                    .variations = self.variations,
-                    .peek = face,
-                    .presentation = presentation,
-                    .alloc = self.alloc,
-                },
+        fn score(
+            desc: *const Descriptor,
+            e: *const windows_index.Entry,
+            cjk: windows_index.CjkPreference,
+        ) Score {
+            const target: i32 = if (desc.bold) 700 else 400;
+            const distance: u32 = @abs(@as(i32, e.weight) - target);
+            return .{
+                .glyph_count = std.math.cast(u16, e.glyph_count) orelse std.math.maxInt(u16),
+                .weight_closeness = @intCast(255 - @min(255, distance / 4)),
+                .fuzzy_style = if (desc.style) |style|
+                    std.ascii.findIgnoreCase(e.style, style) != null
+                else
+                    false,
+                .bold = (e.weight >= 600) == desc.bold,
+                .italic = e.italic == desc.italic,
+                .exact_style = if (desc.style) |style|
+                    std.ascii.eqlIgnoreCase(e.style, style)
+                else
+                    false,
+                .monospace = e.monospace == desc.monospace or !desc.monospace and e.monospace,
+                .cjk_locale = windows_index.supportsCjk(e, cjk),
+                .codepoint = desc.codepoint == 0 or e.hasCodepoint(desc.codepoint),
             };
         }
     };
 
-    fn isFontFile(name: []const u8) bool {
-        return std.ascii.endsWithIgnoreCase(name, ".ttf") or
-            std.ascii.endsWithIgnoreCase(name, ".ttc") or
-            std.ascii.endsWithIgnoreCase(name, ".otf");
-    }
+    pub const DiscoverIterator = struct {
+        alloc: Allocator,
+        lib: Library,
+        variations: []const Variation,
+        candidates: []Candidate,
+        i: usize = 0,
 
-    /// Compare a face's family against a requested family name. Checks
-    /// FreeType's family_name first, then falls back to the SFNT name
-    /// table entry.
-    fn familyMatches(face: *Face, family: [:0]const u8) bool {
-        const ft_family: ?[*:0]const u8 = face.face.handle.*.family_name;
-        if (ft_family) |f| {
-            if (std.ascii.eqlIgnoreCase(std.mem.span(f), family)) return true;
+        pub fn deinit(self: *DiscoverIterator) void {
+            for (self.candidates) |cand| self.alloc.free(cand.path);
+            self.alloc.free(self.candidates);
+            self.* = undefined;
         }
-        var buf: [256]u8 = undefined;
-        const sfnt = face.name(&buf) catch "";
-        return sfnt.len > 0 and std.ascii.eqlIgnoreCase(sfnt, family);
-    }
+
+        pub fn next(self: *DiscoverIterator) !?DeferredFace {
+            while (self.i < self.candidates.len) {
+                const cand = self.candidates[self.i];
+                self.i += 1;
+
+                var face = Face.initFile(
+                    self.lib,
+                    cand.path,
+                    cand.face_index,
+                    .{ .size = .{ .points = 12 } },
+                ) catch |err| {
+                    log.warn("failed to open font {s} index={d} err={}", .{
+                        cand.path, cand.face_index, err,
+                    });
+                    continue;
+                };
+                errdefer face.deinit();
+
+                const path = try self.alloc.dupeSentinel(u8, cand.path, 0);
+                errdefer self.alloc.free(path);
+                return DeferredFace{
+                    .win = .{
+                        .path = path,
+                        .face_index = cand.face_index,
+                        .variations = self.variations,
+                        .peek = face,
+                        .presentation = if (face.hasColor()) .emoji else .text,
+                        .alloc = self.alloc,
+                    },
+                };
+            }
+            return null;
+        }
+    };
 };
 
 test "descriptor hash" {
@@ -1439,4 +1394,55 @@ test "windows" {
     var face = (try it.next()) orelse return error.TestFontNotFound;
     defer face.deinit();
     try testing.expect(face.hasCodepoint('A', null));
+
+    // Bold and italic pick the matching faces, not the first file.
+    inline for (.{
+        .{ false, false, "Regular" },
+        .{ true, false, "Bold" },
+        .{ false, true, "Italic" },
+        .{ true, true, "Bold Italic" },
+    }) |case| {
+        var sit = try win.discover(alloc, .{
+            .family = "Arial",
+            .size = 12,
+            .bold = case[0],
+            .italic = case[1],
+        });
+        defer sit.deinit();
+        var styled = (try sit.next()) orelse return error.TestFontNotFound;
+        defer styled.deinit();
+        const style = std.mem.span(styled.win.?.peek.face.handle.*.style_name.?);
+        try testing.expectEqualStrings(case[2], style);
+    }
+
+    // Cascadia Code ships as one variable font with no italic: bold is its
+    // Bold named instance and italic finds nothing, so it gets synthesized.
+    {
+        var bit = try win.discover(alloc, .{ .family = "Cascadia Code", .size = 12, .bold = true });
+        defer bit.deinit();
+        if (try bit.next()) |bold_face| {
+            var b = bold_face;
+            defer b.deinit();
+            const style = std.mem.span(b.win.?.peek.face.handle.*.style_name.?);
+            try testing.expectEqualStrings("Bold", style);
+            try testing.expect(b.win.?.face_index >> 16 != 0);
+
+            var iit = try win.discover(alloc, .{ .family = "Cascadia Code", .size = 12, .italic = true });
+            defer iit.deinit();
+            if (try iit.next()) |italic_face| {
+                // Only if the separate italic font is installed.
+                var it_face = italic_face;
+                defer it_face.deinit();
+                const it_style = std.mem.span(it_face.win.?.peek.face.handle.*.style_name.?);
+                try testing.expect(std.ascii.findIgnoreCase(it_style, "italic") != null);
+            }
+        }
+    }
+
+    // Codepoint fallback finds a font with CJK coverage.
+    var cjk = try win.discover(alloc, .{ .codepoint = 0x65E5, .size = 12 });
+    defer cjk.deinit();
+    var cjk_face = (try cjk.next()) orelse return error.TestFontNotFound;
+    defer cjk_face.deinit();
+    try testing.expect(cjk_face.hasCodepoint(0x65E5, null));
 }
