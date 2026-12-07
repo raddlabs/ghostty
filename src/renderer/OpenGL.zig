@@ -177,6 +177,13 @@ fn glDebugMessageCallback(
 ) callconv(gl_debug_proc_callconv) void {
     _ = user_param;
 
+    // NVIDIA reports buffer placement (131185) and readback sync (131154)
+    // on every frame. Readback sync is expected with CPU frame export.
+    if (comptime Device.is_wgl) switch (id) {
+        131185, 131154 => return,
+        else => {},
+    };
+
     const src_str: []const u8 = switch (src) {
         gl.c.GL_DEBUG_SOURCE_API => "OpenGL API",
         gl.c.GL_DEBUG_SOURCE_WINDOW_SYSTEM => "Window System",

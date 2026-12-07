@@ -263,3 +263,16 @@ test "ghostty_string_s zig string" {
     try testing.expect(zig_string.len == 5);
     try testing.expect(zig_string.sentinel == false);
 }
+
+/// On Windows the DLL has no console, so a panic would otherwise make the
+/// host process vanish without a trace. Log it and write a minidump first.
+pub const panic = if (builtin.target.os.tag == .windows)
+    std.debug.FullPanic(windowsPanic)
+else
+    std.debug.FullPanic(std.debug.defaultPanic);
+
+fn windowsPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
+    @branchHint(.cold);
+    @import("os/windows_log.zig").panic(msg, first_trace_addr orelse @returnAddress());
+    std.debug.defaultPanic(msg, first_trace_addr);
+}

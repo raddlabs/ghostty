@@ -102,8 +102,27 @@ fn open() ?HANDLE {
         null,
     );
     if (h == INVALID_HANDLE_VALUE) return null;
+
+    // Start over once the log grows past 10 MB.
+    var size: i64 = 0;
+    if (GetFileSizeEx(h, &size) != .FALSE and size > 10 * 1024 * 1024) {
+        // Truncate through a second handle; ours must stay append-only so
+        // writes from different threads never interleave.
+        const t = CreateFileW(
+            buf[0 .. dir.len + file_name.len :0],
+            0x40000000, // GENERIC_WRITE
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null,
+            5, // TRUNCATE_EXISTING
+            FILE_ATTRIBUTE_NORMAL,
+            null,
+        );
+        if (t != INVALID_HANDLE_VALUE) _ = CloseHandle(t);
+    }
     return h;
 }
+
+extern "kernel32" fn GetFileSizeEx(hFile: HANDLE, lpFileSize: *i64) callconv(.winapi) w.BOOL;
 
 fn getFile() ?HANDLE {
     while (true) {
@@ -150,4 +169,109 @@ pub fn log(
 
     OutputDebugStringA(buf[0..len :0]);
     if (getFile()) |h| _ = WriteFile(h, &buf, @intCast(len), null, null);
+}
+
+extern "kernel32" fn LoadLibraryW(lpLibFileName: [*:0]const u16) callconv(.winapi) ?w.HMODULE;
+extern "kernel32" fn GetProcAddress(hModule: w.HMODULE, lpProcName: [*:0]const u8) callconv(.winapi) ?*const anyopaque;
+extern "kernel32" fn GetCurrentProcess() callconv(.winapi) HANDLE;
+extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+extern "kernel32" fn CloseHandle(h: HANDLE) callconv(.winapi) w.BOOL;
+extern "kernel32" fn GetModuleHandleExW(
+    dwFlags: u32,
+    lpModuleName: ?*const anyopaque,
+    phModule: *?w.HMODULE,
+) callconv(.winapi) w.BOOL;
+extern "kernel32" fn RtlCaptureStackBackTrace(
+    FramesToSkip: u32,
+    FramesToCapture: u32,
+    BackTrace: [*]?*anyopaque,
+    BackTraceHash: ?*u32,
+) callconv(.winapi) u16;
+
+const MiniDumpWriteDumpFn = *const fn (
+    hProcess: HANDLE,
+    ProcessId: u32,
+    hFile: HANDLE,
+    DumpType: u32,
+    ExceptionParam: ?*anyopaque,
+    UserStreamParam: ?*anyopaque,
+    CallbackParam: ?*anyopaque,
+) callconv(.winapi) w.BOOL;
+
+const GENERIC_WRITE = 0x40000000;
+const CREATE_ALWAYS = 2;
+const MiniDumpWithThreadInfo = 0x1000;
+const MiniDumpWithIndirectlyReferencedMemory = 0x40;
+
+var panicking: std.atomic.Value(bool) = .init(false);
+
+/// Called from the panic handler before aborting: logs the message and the
+/// return addresses, and writes a minidump to %LOCALAPPDATA%\ghostty\crash.
+pub fn panic(msg: []const u8, first_trace_addr: ?usize) void {
+    // Only the first panicking thread reports.
+    if (panicking.swap(true, .acq_rel)) return;
+
+    log(.err, .panic, "PANIC: {s} (first_trace_addr=0x{x})", .{ msg, first_trace_addr orelse 0 });
+    // Log return addresses relative to the DLL base so they can be
+    // resolved against ghostty-internal.pdb.
+    var module: ?w.HMODULE = null;
+    _ = GetModuleHandleExW(0x4 | 0x2, @ptrCast(&panic), &module);
+    const base = @intFromPtr(module);
+    var frames: [48]?*anyopaque = undefined;
+    const n = RtlCaptureStackBackTrace(1, frames.len, &frames, null);
+    for (frames[0..n]) |f| {
+        const addr = @intFromPtr(f);
+        if (addr >= base and base != 0)
+            log(.err, .panic, "  at ghostty-internal+0x{x}", .{addr - base})
+        else
+            log(.err, .panic, "  at 0x{x}", .{addr});
+    }
+
+    writeMinidump();
+}
+
+fn writeMinidump() void {
+    var buf: [512]u16 = undefined;
+    const logs = logDir(&buf) orelse return;
+    // Replace the trailing "logs" with "crash".
+    const crash = std.unicode.utf8ToUtf16LeStringLiteral("crash");
+    const base = logs.len - 4;
+    @memcpy(buf[base..][0..crash.len], crash);
+    var len = base + crash.len;
+    buf[len] = 0;
+    _ = CreateDirectoryW(buf[0..len :0], null);
+
+    var t: SYSTEMTIME = undefined;
+    GetLocalTime(&t);
+    var name_buf: [64]u8 = undefined;
+    const name = std.fmt.bufPrint(
+        &name_buf,
+        "\\ghostty-{d}{d:0>2}{d:0>2}-{d:0>2}{d:0>2}{d:0>2}-{d}.dmp",
+        .{ t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, GetCurrentProcessId() },
+    ) catch return;
+    for (name) |ch| {
+        if (len + 1 >= buf.len) return;
+        buf[len] = ch;
+        len += 1;
+    }
+    buf[len] = 0;
+
+    const dbghelp = LoadLibraryW(std.unicode.utf8ToUtf16LeStringLiteral("dbghelp.dll")) orelse return;
+    const proc = GetProcAddress(dbghelp, "MiniDumpWriteDump") orelse return;
+    const writeDump: MiniDumpWriteDumpFn = @ptrCast(proc);
+
+    const h = CreateFileW(buf[0..len :0], GENERIC_WRITE, 0, null, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, null);
+    if (h == INVALID_HANDLE_VALUE) return;
+    defer _ = CloseHandle(h);
+    if (writeDump(
+        GetCurrentProcess(),
+        GetCurrentProcessId(),
+        h,
+        MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory,
+        null,
+        null,
+        null,
+    ) != .FALSE) {
+        log(.err, .panic, "wrote crash dump to {f}", .{std.unicode.fmtUtf16Le(buf[0..len])});
+    }
 }
