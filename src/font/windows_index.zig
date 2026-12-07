@@ -471,6 +471,12 @@ pub fn isCjk(cp: u32) bool {
     };
 }
 
+/// Whether the face declares support for any CJK code page (OS/2
+/// ulCodePageRange1 bits 17-21: JIS, GB2312, Wansung, Big5, Johab).
+pub fn isCjkFont(e: *const Entry) bool {
+    return e.code_pages & (0b11111 << 17) != 0;
+}
+
 pub fn supportsCjk(e: *const Entry, pref: CjkPreference) bool {
     if (pref == .none) return false;
     return e.code_pages & (@as(u32, 1) << @intFromEnum(pref)) != 0;

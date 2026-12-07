@@ -1106,6 +1106,10 @@ pub const Windows = struct {
         italic: bool = false,
         exact_style: bool = false,
         monospace: bool = false,
+        /// For non-CJK text, a face that isn't a CJK font. CJK fonts are
+        /// often monospace with huge glyph counts, and would otherwise win
+        /// Cyrillic, Greek and symbol fallbacks with poorly matched glyphs.
+        script_fit: bool = false,
         /// For CJK text, a face for the user's language (Japanese text
         /// should use a Japanese font, not a Chinese one).
         cjk_locale: bool = false,
@@ -1135,7 +1139,13 @@ pub const Windows = struct {
                     std.ascii.eqlIgnoreCase(e.style, style)
                 else
                     false,
-                .monospace = e.monospace == desc.monospace or !desc.monospace and e.monospace,
+                // Like CoreText: always prefer monospace faces, so a
+                // fallback glyph from a terminal-friendly font wins over a
+                // proportional one with more glyphs.
+                .monospace = e.monospace,
+                .script_fit = desc.codepoint == 0 or
+                    windows_index.isCjk(desc.codepoint) or
+                    !windows_index.isCjkFont(e),
                 .cjk_locale = windows_index.supportsCjk(e, cjk),
                 .codepoint = desc.codepoint == 0 or e.hasCodepoint(desc.codepoint),
             };
@@ -1437,6 +1447,20 @@ test "windows" {
                 try testing.expect(std.ascii.findIgnoreCase(it_style, "italic") != null);
             }
         }
+    }
+
+    // Non-CJK fallbacks (Cyrillic, Greek, symbols) pick a monospace face
+    // that isn't a CJK font. CJK fonts are monospace with huge glyph
+    // counts and used to win these.
+    for ([_]u21{ 0x0416, 0x03BB, 0x2713 }) |cp| {
+        var fit = try win.discover(alloc, .{ .codepoint = cp, .size = 12 });
+        defer fit.deinit();
+        var winner = (try fit.next()) orelse return error.TestFontNotFound;
+        defer winner.deinit();
+        const h = winner.win.?.peek.face.handle.*;
+        try testing.expect(h.face_flags & (1 << 2) != 0); // FT_FACE_FLAG_FIXED_WIDTH
+        const os2 = winner.win.?.peek.face.getSfntTable(.os2).?;
+        try testing.expect(os2.ulCodePageRange1 & (0b11111 << 17) == 0);
     }
 
     // Codepoint fallback finds a font with CJK coverage.
