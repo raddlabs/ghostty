@@ -1597,13 +1597,17 @@ pub const StreamHandler = struct {
         defer arena_alloc.deinit();
         const raw_path = try uri.path.toRawMaybeAlloc(stack_alloc.allocator());
 
-        // Windows: turn the URI path into a Windows path. Paths we can't
-        // map (e.g. a Linux path from a WSL shell that reports its own
-        // hostname) are kept as-is for the title; Exec ignores a working
-        // directory it can't access, so a new tab still starts.
+        // Windows: turn the URI path into a local Windows path, and ignore
+        // anything else. Never store an unmapped path: a UNC path such as
+        // \\attacker\share (file:////attacker/share) would make the next
+        // new tab touch that host over SMB when Exec checks the working
+        // directory, which can hang or leak NTLM credentials.
         var win_buf: [1024]u8 = undefined;
         const path = if (comptime builtin.target.os.tag == .windows)
-            windowsOsc7Path(host, raw_path, &win_buf) orelse raw_path
+            windowsOsc7Path(host, raw_path, &win_buf) orelse {
+                log.warn("OSC 7 path is not a local Windows path, ignoring", .{});
+                return;
+            }
         else
             raw_path;
 
@@ -1991,6 +1995,15 @@ fn windowsOsc7Path(host: []const u8, path: []const u8, buf: []u8) ?[]const u8 {
     var w: std.Io.Writer = .fixed(buf);
     if (isWslHost(host)) {
         if (path.len < 2 or (path[0] != '/' and path[0] != '\\')) return null;
+        // The distro must be the first segment: no empty segments (which
+        // would start a new UNC root) and no "." or "..".
+        var it = std.mem.splitAny(u8, path[1..], "/\\");
+        var first = true;
+        while (it.next()) |seg| {
+            if (seg.len == 0 and (first or it.peek() != null)) return null;
+            if (std.mem.eql(u8, seg, "..") or std.mem.eql(u8, seg, ".")) return null;
+            first = false;
+        }
         w.print("\\\\{s}", .{host}) catch return null;
         writeBackslashed(&w, path) catch return null;
         return w.buffered();
@@ -2054,6 +2067,15 @@ test windowsOsc7Path {
         .{ "HOST", "/mnt/cdrom/x", null },
         .{ "HOST", "/C:foo", null },
         .{ "wsl.localhost", "", null },
+        // Never a UNC, device or relative path.
+        .{ "", "//evil/share", null },
+        .{ "", "/\\\\evil\\share", null },
+        .{ "HOST", "\\\\?\\C:\\x", null },
+        .{ "HOST", "\\\\.\\pipe\\x", null },
+        .{ "HOST", "relative/dir", null },
+        .{ "wsl.localhost", "/../evil/share", null },
+        .{ "wsl.localhost", "//evil/share", null },
+        .{ "wsl$", "/Ubuntu/../../evil", null },
     };
     for (cases) |case| {
         const got = windowsOsc7Path(case[0], case[1], &buf);
