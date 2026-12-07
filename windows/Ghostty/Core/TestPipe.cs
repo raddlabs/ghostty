@@ -17,6 +17,7 @@ namespace Ghostty.Core;
 ///   activate               bring the focused window to the foreground
 ///   close-window           close the focused window (with confirmations)
 ///   quit                   quit (with confirmation if needed)
+///   snapshot &lt;path.bmp&gt;    render the window's XAML to a BMP
 /// Each reply is one JSON line: {"ok":true,...} or {"ok":false,"error":...}.
 /// </summary>
 internal static class TestPipe
@@ -65,6 +66,9 @@ internal static class TestPipe
 
     static string RunOnUi(string line)
     {
+        if (line.StartsWith("snapshot ", StringComparison.Ordinal))
+            return RunOnUiAsync(() => Snapshot(line["snapshot ".Length..]));
+
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (_ui is null || !_ui.TryEnqueue(() =>
             {
@@ -73,6 +77,42 @@ internal static class TestPipe
             }))
             return Error("dispatcher unavailable");
         return tcs.Task.Wait(TimeSpan.FromSeconds(10)) ? tcs.Task.Result : Error("timeout");
+    }
+
+    static string RunOnUiAsync(Func<Task<string>> work)
+    {
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (_ui is null || !_ui.TryEnqueue(async () =>
+            {
+                try { tcs.SetResult(await work()); }
+                catch (Exception ex) { tcs.SetResult(Error(ex.Message)); }
+            }))
+            return Error("dispatcher unavailable");
+        return tcs.Task.Wait(TimeSpan.FromSeconds(10)) ? tcs.Task.Result : Error("timeout");
+    }
+
+    /// <summary>snapshot &lt;path.bmp&gt;: render the focused window's XAML
+    /// content (not the swapchain contents) to a BMP. Works while the
+    /// session is locked, unlike screen capture.</summary>
+    static async Task<string> Snapshot(string path)
+    {
+        var window = WindowManager.Focused ?? WindowManager.All.FirstOrDefault();
+        if (window?.Content is not Microsoft.UI.Xaml.UIElement root) return Error("no window");
+        var rtb = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+        await rtb.RenderAsync(root);
+        var buffer = await rtb.GetPixelsAsync();
+        var pixels = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(buffer);
+        int w = rtb.PixelWidth, h = rtb.PixelHeight;
+        using (var f = File.Create(path))
+        using (var bw = new BinaryWriter(f))
+        {
+            bw.Write((byte)'B'); bw.Write((byte)'M');
+            bw.Write(54 + pixels.Length); bw.Write(0); bw.Write(54);
+            bw.Write(40); bw.Write(w); bw.Write(-h); bw.Write((short)1); bw.Write((short)32);
+            bw.Write(0); bw.Write(pixels.Length); bw.Write(2835); bw.Write(2835); bw.Write(0); bw.Write(0);
+            bw.Write(pixels);
+        }
+        return Ok(new { width = w, height = h });
     }
 
     static string Execute(string line)

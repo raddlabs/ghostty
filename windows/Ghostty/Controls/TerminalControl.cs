@@ -125,7 +125,9 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
 
         if (Surface == 0)
         {
-            GhosttyHost.Log("ghostty_surface_new failed");
+            var reason = G.LastErrorMessage() ?? "The terminal could not start.";
+            GhosttyHost.Log($"ghostty_surface_new failed: {reason}");
+            ShowStartError(reason);
             return;
         }
         GhosttyHost.Register(Surface, this);
@@ -188,6 +190,52 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     }
 
     public void FocusTerminal() => Focus(FocusState.Programmatic);
+
+    /// <summary>The surface failed to start: say why in the pane instead
+    /// of leaving it blank (e.g. no OpenGL 4.3 driver).</summary>
+    public string? StartError { get; private set; }
+
+    void ShowStartError(string reason)
+    {
+        StartError = reason;
+        var gl = reason.Contains("OpenGL", StringComparison.Ordinal);
+        var panel = new StackPanel
+        {
+            MaxWidth = 640,
+            Margin = new Thickness(24),
+            Spacing = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        panel.Children.Add(new TextBlock
+        {
+            Text = gl ? "Ghostty needs OpenGL 4.3" : "The terminal could not start",
+            FontSize = 20,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        panel.Children.Add(new TextBlock { Text = reason, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        if (gl)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Update your graphics driver from your GPU vendor. Under Remote Desktop or in a virtual machine, " +
+                       "enable GPU acceleration for the session. See \"Graphics requirements\" in windows/README.md " +
+                       "for other options.",
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.8,
+            });
+        }
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"Log: {System.IO.Path.Combine(AppLog.Directory, "ghostty.log")}",
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
+            Opacity = 0.6,
+        });
+        // No surface means nothing to present: replace the swapchain panel.
+        Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    }
 
     void ApplyBackground()
     {

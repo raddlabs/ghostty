@@ -1720,12 +1720,48 @@ pub const CAPI = struct {
     }
 
     /// Create a new app.
+    /// The reason the last ghostty_app_new or ghostty_surface_new call
+    /// failed, for the host to show the user. Main thread only, like the
+    /// calls that set it.
+    var last_error_buf: [640]u8 = undefined;
+    var last_error_len: usize = 0;
+
+    fn setLastError(what: []const u8, err: anyerror) void {
+        const detail: []const u8 = detail: {
+            if (comptime builtin.target.os.tag == .windows) {
+                const wgl = @import("opengl").wgl;
+                const failure = wgl.lastFailure();
+                if (failure.len > 0) break :detail failure;
+            }
+            break :detail "";
+        };
+        const reason = if (detail.len > 0) detail else @errorName(err);
+        const s: []const u8 = std.fmt.bufPrint(&last_error_buf, "{s}: {s}", .{ what, reason }) catch &last_error_buf;
+        last_error_len = s.len;
+    }
+
+    /// Copy the reason the last ghostty_app_new or ghostty_surface_new
+    /// call failed into buf as a NUL-terminated UTF-8 string, truncating
+    /// if needed. Returns the full length (excluding the NUL), or 0 if no
+    /// error has been recorded.
+    export fn ghostty_last_error(buf: ?[*]u8, len: usize) usize {
+        const msg = last_error_buf[0..last_error_len];
+        if (buf) |b| if (len > 0) {
+            const n = @min(msg.len, len - 1);
+            @memcpy(b[0..n], msg[0..n]);
+            b[n] = 0;
+        };
+        return msg.len;
+    }
+
     export fn ghostty_app_new(
         opts: *const apprt.runtime.App.Options,
         config: *const Config,
     ) ?*App {
+        last_error_len = 0;
         return app_new_(opts, config) catch |err| {
             log.err("error initializing app err={}", .{err});
+            setLastError("Ghostty could not start", err);
             return null;
         };
     }
@@ -1862,8 +1898,10 @@ pub const CAPI = struct {
         app: *App,
         opts: *const apprt.Surface.Options,
     ) ?*Surface {
+        last_error_len = 0;
         return surface_new_(app, opts) catch |err| {
             log.err("error initializing surface err={}", .{err});
+            setLastError("The terminal could not start", err);
             return null;
         };
     }

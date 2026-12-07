@@ -1226,6 +1226,10 @@ GHOSTTY_API uint32_t ghostty_config_diagnostics_count(ghostty_config_t);
 GHOSTTY_API ghostty_diagnostic_s ghostty_config_get_diagnostic(ghostty_config_t, uint32_t);
 GHOSTTY_API ghostty_string_s ghostty_config_open_path(void);
 
+// Copies the reason the last ghostty_app_new or ghostty_surface_new call
+// failed into buf (NUL-terminated, truncated to len). Returns the full
+// length, or 0 if none.
+GHOSTTY_API size_t ghostty_last_error(char* GHOSTTY_NULLABLE buf, size_t len);
 GHOSTTY_API ghostty_app_t GHOSTTY_NULLABLE ghostty_app_new(const ghostty_runtime_config_s*,
                                              ghostty_config_t);
 GHOSTTY_API void ghostty_app_free(ghostty_app_t);

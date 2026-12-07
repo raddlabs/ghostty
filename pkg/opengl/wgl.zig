@@ -14,6 +14,13 @@
 
 const std = @import("std");
 
+test parseVersion {
+    try std.testing.expectEqual([2]c_int{ 4, 6 }, parseVersion("4.6.0 NVIDIA 560.94").?);
+    try std.testing.expectEqual([2]c_int{ 1, 1 }, parseVersion("1.1.0").?);
+    try std.testing.expectEqual([2]c_int{ 4, 3 }, parseVersion("4.3").?);
+    try std.testing.expect(parseVersion("garbage") == null);
+}
+
 const log = std.log.scoped(.opengl_wgl);
 
 const BOOL = c_int;
@@ -133,6 +140,56 @@ extern "opengl32" fn wglCreateContext(HDC) callconv(.winapi) ?HGLRC;
 extern "opengl32" fn wglDeleteContext(HGLRC) callconv(.winapi) BOOL;
 extern "opengl32" fn wglMakeCurrent(?HDC, ?HGLRC) callconv(.winapi) BOOL;
 extern "opengl32" fn wglGetProcAddress([*:0]const u8) callconv(.winapi) ?PROC;
+extern "opengl32" fn glGetString(name: c_uint) callconv(.winapi) ?[*:0]const u8;
+extern "kernel32" fn GetEnvironmentVariableA(name: [*:0]const u8, buf: [*]u8, size: DWORD) callconv(.winapi) DWORD;
+
+const GL_VENDOR: c_uint = 0x1F00;
+const GL_RENDERER: c_uint = 0x1F01;
+const GL_VERSION: c_uint = 0x1F02;
+
+/// A description of the most recent context creation failure, for the
+/// host to show the user ("OpenGL 4.3 not available: ..."). Includes the
+/// adapter's renderer string when we got far enough to read it. Context
+/// creation happens on the app's main thread, like all surface creation.
+var failure_buf: [512]u8 = undefined;
+var failure_len: usize = 0;
+
+/// The most recent context creation failure, or "" if none.
+pub fn lastFailure() []const u8 {
+    return failure_buf[0..failure_len];
+}
+
+fn setFailure(comptime fmt: []const u8, args: anytype) void {
+    const s = std.fmt.bufPrint(&failure_buf, fmt, args) catch failure_buf[0..];
+    failure_len = s.len;
+    log.err("{s}", .{s});
+}
+
+/// "<renderer> (<vendor>), OpenGL <version>" for the current context.
+fn describeCurrent(buf: []u8) []const u8 {
+    const renderer = if (glGetString(GL_RENDERER)) |p| std.mem.span(p) else "unknown renderer";
+    const vendor = if (glGetString(GL_VENDOR)) |p| std.mem.span(p) else "unknown vendor";
+    const version = if (glGetString(GL_VERSION)) |p| std.mem.span(p) else "unknown";
+    return std.fmt.bufPrint(buf, "{s} ({s}), OpenGL {s}", .{ renderer, vendor, version }) catch buf;
+}
+
+/// Parse "major.minor" from the start of a GL_VERSION string.
+fn parseVersion(s: []const u8) ?[2]c_int {
+    var it = std.mem.tokenizeAny(u8, s, ". ");
+    const major = std.fmt.parseInt(c_int, it.next() orelse return null, 10) catch return null;
+    const minor = std.fmt.parseInt(c_int, it.next() orelse return null, 10) catch return null;
+    return .{ major, minor };
+}
+
+/// Debug builds only: GHOSTTY_DEBUG_GL_VERSION=M.m requests that version
+/// instead, to exercise the failure path on a machine that has 4.3.
+fn debugVersionOverride() ?[2]c_int {
+    if (@import("builtin").mode != .debug) return null;
+    var buf: [16]u8 = undefined;
+    const n = GetEnvironmentVariableA("GHOSTTY_DEBUG_GL_VERSION", &buf, buf.len);
+    if (n == 0 or n >= buf.len) return null;
+    return parseVersion(buf[0..n]);
+}
 
 pub const Error = error{
     RegisterClassFailed,
@@ -142,6 +199,7 @@ pub const Error = error{
     CreateContextFailed,
     MakeCurrentFailed,
     CreateContextAttribsUnsupported,
+    VersionTooOld,
 };
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("GhosttyWglContext");
@@ -178,8 +236,13 @@ pub const Context = struct {
 
     /// Create an OpenGL core profile context of at least the given version.
     /// The context is not current on return.
-    pub fn create(major: c_int, minor: c_int) Error!Context {
-        if (!registerClass()) return error.RegisterClassFailed;
+    pub fn create(major_req: c_int, minor_req: c_int) Error!Context {
+        failure_len = 0;
+        const major, const minor = debugVersionOverride() orelse .{ major_req, minor_req };
+        if (!registerClass()) {
+            setFailure("could not register the OpenGL window class (error {d})", .{GetLastError()});
+            return error.RegisterClassFailed;
+        }
 
         // A hidden, never-shown window. We need a real window (not a
         // message-only window) because GetDC on a message-only window
@@ -198,12 +261,15 @@ pub const Context = struct {
             GetModuleHandleW(null),
             null,
         ) orelse {
-            log.err("CreateWindowExW failed err={}", .{GetLastError()});
+            setFailure("could not create the OpenGL window (error {d})", .{GetLastError()});
             return error.CreateWindowFailed;
         };
         errdefer _ = DestroyWindow(hwnd);
 
-        const hdc = GetDC(hwnd) orelse return error.GetDCFailed;
+        const hdc = GetDC(hwnd) orelse {
+            setFailure("could not get a device context (error {d})", .{GetLastError()});
+            return error.GetDCFailed;
+        };
         errdefer _ = ReleaseDC(hwnd, hdc);
 
         // We render into FBOs, so the default framebuffer format is
@@ -217,23 +283,34 @@ pub const Context = struct {
         };
         const format = ChoosePixelFormat(hdc, &pfd);
         if (format == 0 or SetPixelFormat(hdc, format, &pfd) == 0) {
-            log.err("failed to set pixel format err={}", .{GetLastError()});
+            setFailure("no OpenGL pixel format is available (error {d}); the display driver may not support OpenGL", .{GetLastError()});
             return error.PixelFormatFailed;
         }
 
         // A legacy context is required to look up the function that can
         // create a modern (core profile) context.
         const legacy = wglCreateContext(hdc) orelse {
-            log.err("wglCreateContext failed err={}", .{GetLastError()});
+            setFailure("could not create an OpenGL context (error {d}); the display driver may not support OpenGL", .{GetLastError()});
             return error.CreateContextFailed;
         };
         defer _ = wglDeleteContext(legacy);
-        if (wglMakeCurrent(hdc, legacy) == 0) return error.MakeCurrentFailed;
+        if (wglMakeCurrent(hdc, legacy) == 0) {
+            setFailure("could not activate an OpenGL context (error {d})", .{GetLastError()});
+            return error.MakeCurrentFailed;
+        }
         defer _ = wglMakeCurrent(null, null);
 
+        // The legacy context tells us which driver we got, e.g. "GDI
+        // Generic" (no GPU driver) under some remote and VM sessions.
+        var adapter_buf: [256]u8 = undefined;
+        const adapter = describeCurrent(&adapter_buf);
+        log.info("OpenGL adapter: {s}", .{adapter});
+
         const create_attribs: PFNWGLCREATECONTEXTATTRIBSARBPROC = @ptrCast(
-            wglGetProcAddress("wglCreateContextAttribsARB") orelse
-                return error.CreateContextAttribsUnsupported,
+            wglGetProcAddress("wglCreateContextAttribsARB") orelse {
+                setFailure("OpenGL {d}.{d} is required, but the driver only offers {s}", .{ major, minor, adapter });
+                return error.CreateContextAttribsUnsupported;
+            },
         );
 
         const attribs = [_]c_int{
@@ -243,11 +320,26 @@ pub const Context = struct {
             0,
         };
         const hglrc = create_attribs(hdc, null, &attribs) orelse {
-            log.err(
-                "wglCreateContextAttribsARB failed for OpenGL {}.{} core err={}",
-                .{ major, minor, GetLastError() },
-            );
+            setFailure("OpenGL {d}.{d} is required, but the driver refused it (error 0x{x}). Adapter: {s}", .{
+                major, minor, GetLastError(), adapter,
+            });
             return error.CreateContextFailed;
+        };
+        errdefer _ = wglDeleteContext(hglrc);
+
+        // Some drivers hand back a lower version than requested; check
+        // here so the failure surfaces at surface creation, not later on
+        // the render thread.
+        if (wglMakeCurrent(hdc, hglrc) == 0) {
+            setFailure("could not activate the OpenGL {d}.{d} context (error {d})", .{ major, minor, GetLastError() });
+            return error.MakeCurrentFailed;
+        }
+        const got = if (glGetString(GL_VERSION)) |p| parseVersion(std.mem.span(p)) else null;
+        if (got) |v| if (v[0] < major or (v[0] == major and v[1] < minor)) {
+            setFailure("OpenGL {d}.{d} is required, but the driver provides {d}.{d}. Adapter: {s}", .{
+                major, minor, v[0], v[1], adapter,
+            });
+            return error.VersionTooOld;
         };
 
         return .{ .hwnd = hwnd, .hdc = hdc, .hglrc = hglrc };

@@ -76,7 +76,7 @@ internal static unsafe class GhosttyHost
             CloseSurfaceCb = &OnCloseSurface,
         };
         App = G.AppNew(&rt, Config);
-        if (App == 0) throw new InvalidOperationException("ghostty_app_new failed");
+        if (App == 0) throw new InvalidOperationException(G.LastErrorMessage() ?? "ghostty_app_new failed");
     }
 
     /// <summary>Load a fresh config from the default files and CLI.</summary>

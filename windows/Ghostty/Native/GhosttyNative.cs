@@ -389,6 +389,18 @@ internal static unsafe partial class G
     [LibraryImport(Lib, EntryPoint = "ghostty_string_free")]
     public static partial void StringFree(GhosttyString s);
 
+    [LibraryImport(Lib, EntryPoint = "ghostty_last_error")]
+    public static partial nuint LastError(byte* buf, nuint len);
+
+    /// <summary>Why the last ghostty_app_new/ghostty_surface_new failed, or null.</summary>
+    public static string? LastErrorMessage()
+    {
+        var buf = stackalloc byte[1024];
+        var n = LastError(buf, 1024);
+        if (n == 0) return null;
+        return System.Text.Encoding.UTF8.GetString(buf, (int)Math.Min(n, 1023));
+    }
+
     [LibraryImport(Lib, EntryPoint = "ghostty_app_new")]
     public static partial nint AppNew(RuntimeConfig* rt, nint config);
 
