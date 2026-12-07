@@ -1,0 +1,448 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Ghostty.Core;
+using Ghostty.Input;
+using Ghostty.Native;
+using Ghostty.Rendering;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.System;
+using Frame = Ghostty.Native.Frame;
+
+namespace Ghostty.Controls;
+
+/// <summary>Receives the actions a terminal can't handle by itself.</summary>
+internal interface ITerminalOwner
+{
+    nint Hwnd { get; }
+    bool HandleSurfaceAction(TerminalControl terminal, GhosttyActionValue action);
+    void SurfaceClosed(TerminalControl terminal, bool processAlive);
+    void SurfaceTitleChanged(TerminalControl terminal);
+    void SurfaceFocused(TerminalControl terminal);
+}
+
+/// <summary>
+/// One libghostty surface: a SwapChainPanel showing its frames, plus
+/// keyboard, mouse, focus, size and scale plumbing. The macOS equivalent is
+/// SurfaceView_AppKit.swift.
+/// </summary>
+internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHost
+{
+    readonly SwapChainPanel _panel = new();
+    readonly FramePresenter _presenter;
+    readonly nint _inheritFrom;
+    readonly SurfaceContext _context;
+    GCHandle _self;
+    bool _focused;
+    uint _lastW, _lastH;
+    double _scale = 1;
+
+    public nint Surface { get; private set; }
+    public ITerminalOwner Owner { get; set; }
+    public string Title { get; private set; } = "Ghostty";
+    public string? Pwd { get; private set; }
+    public string? HoverUrl { get; private set; }
+    public bool ProcessExited { get; private set; }
+    public (uint W, uint H) CellSize { get; private set; }
+    public string? InitialCommand { get; init; }
+    public string? InitialWorkingDirectory { get; init; }
+
+    public event Action<TerminalControl>? HoverUrlChanged;
+
+    public TerminalControl(ITerminalOwner owner, nint inheritFrom = 0, SurfaceContext context = SurfaceContext.Window)
+    {
+        Owner = owner;
+        _inheritFrom = inheritFrom;
+        _context = context;
+        _presenter = new FramePresenter(_panel);
+
+        IsTabStop = true;
+        UseSystemFocusVisuals = false;
+        AllowFocusOnInteraction = true;
+        IsDoubleTapEnabled = false;
+        HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        VerticalContentAlignment = VerticalAlignment.Stretch;
+        Content = _panel;
+        ApplyBackground();
+
+        Loaded += OnLoaded;
+        _panel.SizeChanged += (_, _) => UpdateSize();
+        _panel.CompositionScaleChanged += (_, _) => UpdateScale();
+        GotFocus += (_, _) => SetFocused(true);
+        LostFocus += (_, _) => SetFocused(false);
+
+        PreviewKeyDown += OnPreviewKeyDown;
+        PreviewKeyUp += OnPreviewKeyUp;
+        CharacterReceived += OnCharacterReceived;
+
+        PointerPressed += OnPointerPressed;
+        PointerMoved += OnPointerMoved;
+        PointerReleased += OnPointerReleased;
+        PointerWheelChanged += OnPointerWheelChanged;
+        PointerExited += OnPointerExited;
+        PointerCaptureLost += (_, _) => { };
+
+        GhosttyHost.ConfigChanged += ApplyBackground;
+    }
+
+    // ---- Lifecycle ----------------------------------------------------------
+
+    void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (Surface == 0) CreateSurface();
+        UpdateScale();
+        UpdateSize();
+    }
+
+    unsafe void CreateSurface()
+    {
+        _self = GCHandle.Alloc(this);
+        var config = _inheritFrom != 0
+            ? G.SurfaceInheritedConfig(_inheritFrom, _context)
+            : G.SurfaceConfigNew();
+        config.PlatformTag = PlatformTag.Windows;
+        config.Platform = new PlatformWindows { Hwnd = Owner.Hwnd };
+        config.Userdata = GCHandle.ToIntPtr(_self);
+        config.ScaleFactor = XamlRoot?.RasterizationScale ?? 1.0;
+        config.Context = _context;
+
+        nint cmd = Utf8.Alloc(InitialCommand);
+        nint wd = Utf8.Alloc(InitialWorkingDirectory);
+        try
+        {
+            if (cmd != 0) config.Command = cmd;
+            if (wd != 0) config.WorkingDirectory = wd;
+            Surface = G.SurfaceNew(GhosttyHost.App, &config);
+        }
+        finally
+        {
+            Utf8.Free(cmd);
+            Utf8.Free(wd);
+        }
+
+        if (Surface == 0)
+        {
+            GhosttyHost.Log("ghostty_surface_new failed");
+            return;
+        }
+        GhosttyHost.Register(Surface, this);
+        if (_focused) G.SurfaceSetFocus(Surface, true);
+    }
+
+    /// <summary>Free the surface. Safe to call more than once.</summary>
+    public void Destroy()
+    {
+        GhosttyHost.ConfigChanged -= ApplyBackground;
+        if (Surface != 0)
+        {
+            var s = Surface;
+            GhosttyHost.Unregister(s);
+            Surface = 0;
+            G.SurfaceFree(s);
+        }
+        _presenter.Dispose();
+        if (_self.IsAllocated) _self.Free();
+    }
+
+    public void CloseRequested(bool processAlive) => Owner.SurfaceClosed(this, processAlive);
+
+    // ---- Size, scale, focus, occlusion ----------------------------------------
+
+    void UpdateScale()
+    {
+        float sx = _panel.CompositionScaleX, sy = _panel.CompositionScaleY;
+        if (sx <= 0) sx = (float)(XamlRoot?.RasterizationScale ?? 1);
+        if (sy <= 0) sy = sx;
+        _scale = sx;
+        _presenter.SetCompositionScale(sx, sy);
+        if (Surface != 0) G.SurfaceSetContentScale(Surface, sx, sy);
+        UpdateSize();
+    }
+
+    void UpdateSize()
+    {
+        if (Surface == 0) return;
+        uint w = (uint)Math.Max(1, Math.Round(_panel.ActualWidth * _panel.CompositionScaleX));
+        uint h = (uint)Math.Max(1, Math.Round(_panel.ActualHeight * _panel.CompositionScaleY));
+        if (_panel.ActualWidth <= 0 || _panel.ActualHeight <= 0) return;
+        if (w == _lastW && h == _lastH) return;
+        _lastW = w;
+        _lastH = h;
+        G.SurfaceSetSize(Surface, w, h);
+    }
+
+    void SetFocused(bool focused)
+    {
+        if (_focused == focused) return;
+        _focused = focused;
+        if (Surface != 0) G.SurfaceSetFocus(Surface, focused);
+        if (focused) Owner.SurfaceFocused(this);
+    }
+
+    public void SetOcclusion(bool visible)
+    {
+        if (Surface != 0) G.SurfaceSetOcclusion(Surface, visible);
+    }
+
+    public void FocusTerminal() => Focus(FocusState.Programmatic);
+
+    void ApplyBackground()
+    {
+        var c = GhosttyHost.GetColor("background");
+        if (c is { } bg)
+        {
+            var color = Windows.UI.Color.FromArgb(255, bg.R, bg.G, bg.B);
+            Background = new SolidColorBrush(color);
+        }
+    }
+
+    // ---- Actions ----------------------------------------------------------------
+
+    public unsafe bool HandleAction(GhosttyActionValue a)
+    {
+        switch (a.Tag)
+        {
+            case ActionTag.Render:
+                PresentLatestFrame();
+                return true;
+
+            case ActionTag.SetTitle:
+                Title = Utf8.FromPtr(a.P0) ?? "";
+                Owner.SurfaceTitleChanged(this);
+                return true;
+
+            case ActionTag.Pwd:
+                Pwd = Utf8.FromPtr(a.P0);
+                return true;
+
+            case ActionTag.MouseShape:
+                ProtectedCursor = Cursors.For((MouseShape)a.I0);
+                return true;
+
+            case ActionTag.MouseVisibility:
+                // GHOSTTY_MOUSE_HIDDEN = 1
+                Cursors.SetHidden(a.I0 == 1);
+                return true;
+
+            case ActionTag.MouseOverLink:
+                HoverUrl = a.P0 == 0 ? null : Utf8.FromPtr(a.P0, (nuint)a.P1);
+                HoverUrlChanged?.Invoke(this);
+                return true;
+
+            case ActionTag.CellSize:
+                CellSize = (a.U0, a.U1);
+                return Owner.HandleSurfaceAction(this, a);
+
+            case ActionTag.ColorChange:
+                ApplyBackground();
+                return true;
+
+            case ActionTag.ShowChildExited:
+                ProcessExited = true;
+                return Owner.HandleSurfaceAction(this, a);
+
+            default:
+                return Owner.HandleSurfaceAction(this, a);
+        }
+    }
+
+    unsafe void PresentLatestFrame()
+    {
+        if (Surface == 0) return;
+        Frame latest = default;
+        bool have = false;
+        Frame f;
+        while (G.SurfaceTakeFrame(Surface, &f) != 0)
+        {
+            if (have) G.FrameFree(&latest);
+            latest = f;
+            have = true;
+        }
+        if (!have) return;
+        try
+        {
+            _presenter.Present(latest);
+        }
+        catch (Exception ex)
+        {
+            GhosttyHost.Log($"present failed: {ex.Message}");
+        }
+        finally
+        {
+            G.FrameFree(&latest);
+        }
+    }
+
+    // ---- Keyboard -----------------------------------------------------------------
+
+    void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e) => HandleKey(e, release: false);
+
+    void OnPreviewKeyUp(object sender, KeyRoutedEventArgs e) => HandleKey(e, release: true);
+
+    unsafe void HandleKey(KeyRoutedEventArgs e, bool release)
+    {
+        if (Surface == 0) return;
+        var vk = e.OriginalKey;
+
+        // IME is composing; text arrives through the IME, not key events.
+        if (vk == (VirtualKey)229) return;
+
+        var mods = KeyInput.CurrentMods();
+        bool alt = (mods & Mods.Alt) != 0, ctrl = (mods & Mods.Ctrl) != 0;
+
+        // Leave the Windows system shortcuts to Windows.
+        if (alt && !ctrl && (vk == VirtualKey.Space || vk == VirtualKey.F4)) return;
+
+        var status = e.KeyStatus;
+        var action = release ? InputAction.Release
+            : status.WasKeyDown ? InputAction.Repeat : InputAction.Press;
+
+        string? text = null;
+        if (!release)
+        {
+            var (t, dead) = KeyInput.TakeCharacters();
+            if (dead)
+            {
+                // A dead key: the next key produces the composed character.
+                e.Handled = true;
+                return;
+            }
+            text = t;
+        }
+
+        var key = KeyInput.Build(action, vk, status.ScanCode, status.IsExtendedKey, mods, text, out bool hasText);
+        if (hasText)
+        {
+            var bytes = Encoding.UTF8.GetBytes(text! + "\0");
+            fixed (byte* p = bytes)
+            {
+                key.Text = (nint)p;
+                G.SurfaceKey(Surface, key);
+            }
+        }
+        else
+        {
+            G.SurfaceKey(Surface, key);
+        }
+
+        e.Handled = true;
+    }
+
+    unsafe void OnCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs e)
+    {
+        // Characters that didn't come with a key event we handled (e.g. from
+        // an input method or on-screen keyboard).
+        if (Surface == 0) return;
+        var ch = e.Character;
+        if (ch < 0x20 || ch == 0x7f) return;
+        var bytes = Encoding.UTF8.GetBytes(ch.ToString());
+        fixed (byte* p = bytes) G.SurfaceText(Surface, p, (nuint)bytes.Length);
+        e.Handled = true;
+    }
+
+    // ---- Mouse ------------------------------------------------------------------------
+
+    static MouseButton ButtonFor(PointerUpdateKind kind, out bool pressed)
+    {
+        pressed = true;
+        switch (kind)
+        {
+            case PointerUpdateKind.LeftButtonPressed: return MouseButton.Left;
+            case PointerUpdateKind.RightButtonPressed: return MouseButton.Right;
+            case PointerUpdateKind.MiddleButtonPressed: return MouseButton.Middle;
+            case PointerUpdateKind.XButton1Pressed: return MouseButton.Four;
+            case PointerUpdateKind.XButton2Pressed: return MouseButton.Five;
+        }
+        pressed = false;
+        switch (kind)
+        {
+            case PointerUpdateKind.LeftButtonReleased: return MouseButton.Left;
+            case PointerUpdateKind.RightButtonReleased: return MouseButton.Right;
+            case PointerUpdateKind.MiddleButtonReleased: return MouseButton.Middle;
+            case PointerUpdateKind.XButton1Released: return MouseButton.Four;
+            case PointerUpdateKind.XButton2Released: return MouseButton.Five;
+        }
+        return MouseButton.Unknown;
+    }
+
+    void SendPos(PointerRoutedEventArgs e, Mods mods)
+    {
+        var p = e.GetCurrentPoint(_panel).Position;
+        G.SurfaceMousePos(Surface, p.X, p.Y, mods);
+    }
+
+    bool SendButton(PointerRoutedEventArgs e)
+    {
+        var kind = e.GetCurrentPoint(_panel).Properties.PointerUpdateKind;
+        var button = ButtonFor(kind, out bool pressed);
+        if (button == MouseButton.Unknown) return false;
+        var mods = KeyInput.CurrentMods();
+        SendPos(e, mods);
+        return G.SurfaceMouseButton(Surface, pressed ? MouseState.Press : MouseState.Release, button, mods) != 0;
+    }
+
+    void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (Surface == 0) return;
+        Focus(FocusState.Pointer);
+        CapturePointer(e.Pointer);
+        SendButton(e);
+        e.Handled = true;
+    }
+
+    void OnPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (Surface == 0) return;
+        var kind = e.GetCurrentPoint(_panel).Properties.PointerUpdateKind;
+        if (kind != PointerUpdateKind.Other)
+            SendButton(e); // a second button changed during a drag
+        else
+            SendPos(e, KeyInput.CurrentMods());
+        e.Handled = true;
+    }
+
+    void OnPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (Surface == 0) return;
+        SendButton(e);
+        ReleasePointerCapture(e.Pointer);
+        e.Handled = true;
+    }
+
+    void OnPointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (Surface == 0) return;
+        if (PointerCaptures?.Count > 0) return;
+        G.SurfaceMousePos(Surface, -1, -1, KeyInput.CurrentMods());
+    }
+
+    void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (Surface == 0) return;
+        var props = e.GetCurrentPoint(_panel).Properties;
+        double delta = props.MouseWheelDelta / 120.0;
+        // Precision touchpads report fractions of a notch.
+        bool precise = props.MouseWheelDelta % 120 != 0;
+        int scrollMods = precise ? 1 : 0;
+        if (precise) delta *= 3; // match the feel of notched wheels (3 lines)
+        if (props.IsHorizontalMouseWheel)
+            G.SurfaceMouseScroll(Surface, delta, 0, scrollMods);
+        else
+            G.SurfaceMouseScroll(Surface, 0, delta, scrollMods);
+        e.Handled = true;
+    }
+
+    // ---- Helpers for the window -----------------------------------------------
+
+    public unsafe bool PerformBindingAction(string action)
+    {
+        if (Surface == 0) return false;
+        var bytes = Encoding.UTF8.GetBytes(action);
+        fixed (byte* p = bytes) return G.SurfaceBindingAction(Surface, p, (nuint)bytes.Length) != 0;
+    }
+
+    public bool NeedsConfirmQuit => Surface != 0 && G.SurfaceNeedsConfirmQuit(Surface) != 0;
+}

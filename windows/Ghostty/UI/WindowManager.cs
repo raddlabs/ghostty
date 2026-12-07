@@ -1,0 +1,196 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Ghostty.Controls;
+using Ghostty.Core;
+using Ghostty.Native;
+using Microsoft.UI.Xaml;
+
+namespace Ghostty.UI;
+
+/// <summary>Tracks windows and handles app-level and shared actions.</summary>
+internal sealed partial class WindowManager : IAppActions
+{
+    public static WindowManager Instance { get; } = new();
+    static readonly List<TerminalWindow> Windows = [];
+    static TerminalWindow? _focused;
+    static bool _quitting;
+
+    public static IReadOnlyList<TerminalWindow> All => Windows;
+    public static TerminalWindow? Focused => _focused ?? Windows.LastOrDefault();
+
+    public static TerminalWindow NewWindow(nint inheritFrom = 0, string? command = null, string? workingDirectory = null)
+    {
+        var w = new TerminalWindow();
+        Windows.Add(w);
+        w.NewTab(inheritFrom, command, workingDirectory);
+        w.Activate();
+        return w;
+    }
+
+    public static void SetFocused(TerminalWindow w) => _focused = w;
+
+    public static void Closed(TerminalWindow w)
+    {
+        Windows.Remove(w);
+        if (_focused == w) _focused = null;
+        if (Windows.Count == 0) ExitApp();
+    }
+
+    static void ExitApp()
+    {
+        // The tray icon and quit-after-last-window-closed (M5) will let the
+        // app stay alive with no windows; until then, the last window quits.
+        GhosttyHost.Shutdown();
+        Application.Current.Exit();
+    }
+
+    public static async void Quit()
+    {
+        if (_quitting) return;
+        if (G.AppNeedsConfirmQuit(GhosttyHost.App) != 0)
+        {
+            var root = Focused?.Content?.XamlRoot;
+            if (!await Dialogs.ConfirmAsync(root, "Quit Ghostty?",
+                    "All terminal sessions will be terminated.", "Quit Ghostty"))
+                return;
+        }
+        _quitting = true;
+        foreach (var w in Windows.ToList()) w.CloseWithoutConfirm();
+    }
+
+    public static void BringToFront(TerminalWindow w)
+    {
+        w.Activate();
+        SetForegroundWindow(w.Hwnd);
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetForegroundWindow(nint hwnd);
+
+    // ---- App-target actions ------------------------------------------------------
+
+    public bool HandleAppAction(GhosttyActionValue a)
+    {
+        switch (a.Tag)
+        {
+            case ActionTag.NewWindow:
+                NewWindow(Focused?.FocusedTerminal?.Surface ?? 0);
+                return true;
+            case ActionTag.Quit:
+                Quit();
+                return true;
+            case ActionTag.CloseAllWindows:
+                foreach (var w in Windows.ToList()) w.Close();
+                return true;
+            default:
+                return HandleCommonAction(Focused, null, a);
+        }
+    }
+
+    /// <summary>Actions that behave the same for app and surface targets.</summary>
+    public static bool HandleCommonAction(TerminalWindow? window, TerminalControl? terminal, GhosttyActionValue a)
+    {
+        switch (a.Tag)
+        {
+            case ActionTag.OpenUrl:
+                OpenUrl(Utf8.FromPtr(a.P1, (nuint)a.P2));
+                return true;
+            case ActionTag.OpenConfig:
+                OpenConfig();
+                return true;
+            case ActionTag.Quit:
+                Quit();
+                return true;
+            case ActionTag.NewWindow:
+                NewWindow(terminal?.Surface ?? 0);
+                return true;
+            case ActionTag.CloseAllWindows:
+                foreach (var w in Windows.ToList()) w.Close();
+                return true;
+            case ActionTag.ReloadConfig:
+                GhosttyHost.ReloadConfig();
+                return true;
+            case ActionTag.ConfigChange:
+                return true;
+            case ActionTag.ToggleCommandPalette:
+                if (window is not null) CommandPalette.Toggle(window);
+                return window is not null;
+            case ActionTag.CopyTitleToClipboard:
+                if (terminal is not null) ClipboardService.SetText(terminal.Title);
+                return terminal is not null;
+            case ActionTag.DesktopNotification:
+                Notifications.Show(Utf8.FromPtr(a.P0) ?? "", Utf8.FromPtr(a.P1) ?? "");
+                return true;
+            case ActionTag.RendererHealth:
+            case ActionTag.QuitTimer:
+            case ActionTag.Scrollbar:
+            case ActionTag.KeySequence:
+            case ActionTag.KeyTable:
+            case ActionTag.SelectionChanged:
+            case ActionTag.SecureInput:
+            case ActionTag.SizeLimit:
+            case ActionTag.ProgressReport:
+            case ActionTag.CommandFinished:
+                return true;
+            default:
+                GhosttyHost.Log($"unhandled action {a.Tag}");
+                return false;
+        }
+    }
+
+    static void OpenUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        try
+        {
+            // Only hand real URLs and existing paths to the shell, never
+            // arbitrary command strings.
+            if (Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+                uri.Scheme is "http" or "https" or "mailto" or "ftp" or "file" or "ssh")
+            {
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
+            }
+            else if (File.Exists(url) || Directory.Exists(url))
+            {
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            }
+            else
+            {
+                GhosttyHost.Log($"refusing to open {url}");
+            }
+        }
+        catch (Exception ex)
+        {
+            GhosttyHost.Log($"open url failed: {ex.Message}");
+        }
+    }
+
+    public static void OpenConfig()
+    {
+        var s = G.ConfigOpenPath();
+        string? path = s.Ptr == 0 ? null : Utf8.FromPtr(s.Ptr, s.Len);
+        G.StringFree(s);
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            if (!File.Exists(path))
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, "# Ghostty configuration. See https://ghostty.org/docs/config\n");
+            }
+            try
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true, Verb = "edit" });
+            }
+            catch
+            {
+                Process.Start(new ProcessStartInfo("notepad.exe", $"\"{path}\"") { UseShellExecute = false });
+            }
+        }
+        catch (Exception ex)
+        {
+            GhosttyHost.Log($"open config failed: {ex.Message}");
+        }
+    }
+}
