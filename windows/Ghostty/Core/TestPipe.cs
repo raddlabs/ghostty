@@ -232,6 +232,23 @@ internal static class TestPipe
                 if (up) terminal.SendKey(Native.InputAction.Release, vk, 0, false, mods, null);
                 return Ok(new { text });
             }
+            case "framestats":
+            {
+                // framestats [reset]: presented frames and interval percentiles
+                // for the focused terminal.
+                if (terminal is null) return Error("no terminal");
+                var st = terminal.Stats;
+                if (arg == "reset") { st.Reset(); return Ok(new { }); }
+                return Ok(new
+                {
+                    frames = st.Frames,
+                    intervals = st.Intervals,
+                    p50 = st.Percentile(50),
+                    p95 = st.Percentile(95),
+                    p99 = st.Percentile(99),
+                    max = st.Percentile(100),
+                });
+            }
             case "urlcheck":
             {
                 // urlcheck <osc8|unknown> <url>: the link policy's decision.
@@ -286,6 +303,7 @@ internal static class TestPipe
                 pwd = x.Pwd,
                 focused = t.Focused == x,
                 surface = x.Surface != 0,
+                frames = x.Stats.Frames,
                 width = Math.Round(x.ActualWidth),
                 height = Math.Round(x.ActualHeight),
             }).ToArray(),

@@ -318,6 +318,7 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         try
         {
             _presenter.Present(latest);
+            Stats.Record();
             if (_dumpPath is { } path)
             {
                 _dumpPath = null;
@@ -335,6 +336,9 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     }
 
     string? _dumpPath;
+
+    /// <summary>Presented-frame statistics (test pipe and diagnostics).</summary>
+    public FrameStats Stats { get; } = new();
 
     /// <summary>Save the next rendered frame as a BMP (test pipe).</summary>
     public void DumpNextFrame(string path)

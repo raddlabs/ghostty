@@ -58,6 +58,16 @@ animation_wake: rendererpkg.Renderer.AnimationWake.Kind = .draw,
 draw_now: xev.Async,
 draw_now_c: xev.Completion = .{},
 
+/// Frame pacing (Windows). The embedded Windows host renders offscreen
+/// and reads every frame back for presentation, and nothing downstream
+/// waits for vsync, so drawing on every wakeup under heavy output means
+/// hundreds of full draws and readbacks a second that the display can
+/// never show. Wakeups closer than pace_min_ms to the previous render
+/// are coalesced into one render when the interval ends.
+pace_h: xev.Timer,
+pace_c: xev.Completion = .{},
+last_render_ms: i64 = 0,
+
 /// The timer used for cursor blinking
 cursor_h: xev.Timer,
 cursor_c: xev.Completion = .{},
@@ -140,6 +150,10 @@ pub fn init(
     var draw_now = try xev.Async.init();
     errdefer draw_now.deinit();
 
+    // Frame pacing timer (see pace_h).
+    var pace_h = try xev.Timer.init();
+    errdefer pace_h.deinit();
+
     // Setup a timer for blinking the cursor
     var cursor_timer = try xev.Timer.init();
     errdefer cursor_timer.deinit();
@@ -156,6 +170,7 @@ pub fn init(
         .stop = stop_h,
         .render_h = render_h,
         .draw_now = draw_now,
+        .pace_h = pace_h,
         .cursor_h = cursor_timer,
         .surface = surface,
         .renderer = renderer_impl,
@@ -179,6 +194,7 @@ pub fn deinit(self: *Thread) void {
     self.wakeup.deinit();
     self.render_h.deinit();
     self.draw_now.deinit();
+    self.pace_h.deinit();
     self.cursor_h.deinit();
     if (comptime terminalpkg.compression_enabled)
         self.compression.deinit();
@@ -489,8 +505,8 @@ fn wakeupCallback(
     t.drainMailbox() catch |err|
         log.err("error draining mailbox err={}", .{err});
 
-    // Render immediately
-    _ = renderCallback(t, undefined, undefined, {});
+    // Render immediately, unless frame pacing defers it (see pace_h).
+    if (!t.paceRender()) _ = renderCallback(t, undefined, undefined, {});
 
     // PageList mutations maintain their own compression dirty state. Checking
     // it here covers output, resize, and viewport scrolling uniformly.
@@ -582,6 +598,55 @@ fn renderCallback(
     // Schedule the next animation wake, if the renderer needs one.
     t.armAnimationTimer();
 
+    return .disarm;
+}
+
+/// Minimum interval between wakeup-driven renders (about 120 Hz).
+/// Zero disables pacing.
+const pace_min_ms: i64 = if (builtin.os.tag == .windows) 8 else 0;
+
+/// Returns true if this render should be deferred: one rendered less
+/// than pace_min_ms ago. A single timer then renders at the end of the
+/// interval, so a burst of wakeups costs one render, and the first
+/// wakeup after an idle period still renders at once (no added
+/// typing latency).
+fn paceRender(self: *Thread) bool {
+    if (comptime pace_min_ms == 0) return false;
+    if (self.pace_c.state() == .active) return true;
+    self.loop.update_now();
+    const now = paceNowMs(&self.loop);
+    const due = self.last_render_ms + pace_min_ms;
+    if (now >= due) {
+        self.last_render_ms = now;
+        return false;
+    }
+    self.pace_h.run(
+        &self.loop,
+        &self.pace_c,
+        @intCast(due - now),
+        Thread,
+        self,
+        paceCallback,
+    );
+    return true;
+}
+
+/// The IOCP loop's now() is in nanoseconds (the epoll and kqueue
+/// backends use milliseconds); pacing only runs on Windows.
+fn paceNowMs(l: *xev.Loop) i64 {
+    return @divTrunc(l.now(), std.time.ns_per_ms);
+}
+
+fn paceCallback(
+    self_: ?*Thread,
+    l: *xev.Loop,
+    _: *xev.Completion,
+    r: xev.Timer.RunError!void,
+) xev.CallbackAction {
+    _ = r catch return .disarm;
+    const t = self_.?;
+    t.last_render_ms = paceNowMs(l);
+    _ = renderCallback(t, undefined, undefined, {});
     return .disarm;
 }
 
