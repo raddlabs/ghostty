@@ -49,6 +49,52 @@ internal static partial class KeyInput
     [LibraryImport("user32.dll")]
     private static partial nint GetKeyboardLayout(uint thread);
 
+    [LibraryImport("user32.dll", EntryPoint = "LoadKeyboardLayoutW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint LoadKeyboardLayout(string klid, uint flags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool UnloadKeyboardLayout(nint hkl);
+
+    [LibraryImport("user32.dll")]
+    private static unsafe partial int GetKeyboardLayoutList(int n, nint* list);
+
+    /// <summary>
+    /// Test pipe only: translate keys with this layout instead of the
+    /// thread's active one (0 = active layout).
+    /// </summary>
+    static nint _layoutOverride;
+    static bool _unloadOverride;
+
+    /// <summary>The layout keys are translated with.</summary>
+    static nint Layout => _layoutOverride != 0 ? _layoutOverride : GetKeyboardLayout(0);
+
+    /// <summary>
+    /// Test pipe only: translate with the layout named by <paramref name="klid"/>
+    /// (e.g. 00000407 German, 0000040C French) without activating it, or go
+    /// back to the active layout when it is null. A layout that was not
+    /// already installed is unloaded again on reset, so the user's input
+    /// settings are left as they were.
+    /// </summary>
+    public static unsafe string SetLayoutOverride(string? klid)
+    {
+        if (_layoutOverride != 0 && _unloadOverride) UnloadKeyboardLayout(_layoutOverride);
+        _layoutOverride = 0;
+        _unloadOverride = false;
+        if (klid is null) return "active";
+
+        int count = GetKeyboardLayoutList(0, null);
+        var before = new nint[count];
+        fixed (nint* p = before) GetKeyboardLayoutList(count, p);
+
+        // KLF_NOTELLSHELL (0x80): don't activate or announce it.
+        var hkl = LoadKeyboardLayout(klid, 0x80);
+        if (hkl == 0) throw new ArgumentException($"cannot load layout {klid}");
+        _layoutOverride = hkl;
+        _unloadOverride = Array.IndexOf(before, hkl) < 0;
+        return $"0x{hkl:x}{(_unloadOverride ? " (loaded for test)" : "")}";
+    }
+
     [LibraryImport("user32.dll")]
     private static partial uint MapVirtualKeyExW(uint code, uint mapType, nint hkl);
 
@@ -109,12 +155,47 @@ internal static partial class KeyInput
         return (sb.Length == 0 ? null : sb.ToString(), dead);
     }
 
+    /// <summary>
+    /// The scan code and extended flag the layout gives <paramref name="vk"/>,
+    /// as a real keyboard would deliver them (arrows, Home/End, Ins/Del,
+    /// PgUp/PgDn, right Ctrl/Alt are extended). Test pipe only.
+    /// </summary>
+    public static (uint Scan, bool Extended) ScanFor(VirtualKey vk)
+    {
+        // MAPVK_VK_TO_VSC_EX (4): extended keys come back as 0xE0xx.
+        uint sc = MapVirtualKeyExW((uint)vk, 4, Layout);
+        bool ext = (sc & 0xFF00) is 0xE000 or 0xE100 || vk is
+            VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or
+            VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown or
+            VirtualKey.Insert or VirtualKey.Delete or VirtualKey.Divide or
+            VirtualKey.RightControl or VirtualKey.RightMenu;
+        return (sc & 0xFF, ext);
+    }
+
+    /// <summary>
+    /// The printable character the layout gives the key with
+    /// <paramref name="mods"/> minus ctrl, or null. Does not disturb a
+    /// pending dead key.
+    /// </summary>
+    static unsafe string? PrintableWithoutCtrl(VirtualKey vk, uint scanCode, Mods mods)
+    {
+        byte* state = stackalloc byte[256];
+        for (int i = 0; i < 256; i++) state[i] = 0;
+        if ((mods & Mods.Shift) != 0) state[0x10] = state[0xA0] = 0x80;
+        if ((mods & Mods.Caps) != 0) state[0x14] = 0x01;
+        char* buf = stackalloc char[4];
+        // Flag 0x4: don't change the keyboard (dead key) state.
+        int n = ToUnicodeEx((uint)vk, scanCode, state, buf, 4, 0x4, Layout);
+        if (n != 1 || buf[0] < 0x20 || buf[0] == 0x7f) return null;
+        return buf[0].ToString();
+    }
+
     /// <summary>The codepoint the key produces with no modifiers.</summary>
     public static unsafe uint UnshiftedCodepoint(VirtualKey vk, uint scanCode)
     {
         byte* state = stackalloc byte[256];
         char* buf = stackalloc char[4];
-        var hkl = GetKeyboardLayout(0);
+        var hkl = Layout;
         // Flag 0x4: don't change the keyboard (dead key) state.
         int n = ToUnicodeEx((uint)vk, scanCode, state, buf, 4, 0x4, hkl);
         if (n <= 0) return 0;
@@ -124,11 +205,13 @@ internal static partial class KeyInput
     }
 
     /// <summary>
-    /// The text the current layout produces for <paramref name="vk"/> with
-    /// <paramref name="mods"/> held, as TranslateMessage would deliver it.
-    /// Used to inject keys without real keyboard input (test pipe).
+    /// The text the layout produces for <paramref name="vk"/> with
+    /// <paramref name="mods"/> held, as TranslateMessage would deliver it,
+    /// and whether it is a dead key. Dead-key state carries over to the
+    /// next call, so a dead key followed by a letter composes. Used to
+    /// inject keys without real keyboard input (test pipe).
     /// </summary>
-    public static unsafe string? TextFor(VirtualKey vk, Mods mods)
+    public static unsafe (string? Text, bool Dead) TextFor(VirtualKey vk, Mods mods)
     {
         byte* state = stackalloc byte[256];
         for (int i = 0; i < 256; i++) state[i] = 0;
@@ -141,10 +224,11 @@ internal static partial class KeyInput
         }
         if ((mods & Mods.Caps) != 0) state[0x14] = 0x01;
         char* buf = stackalloc char[8];
-        var hkl = GetKeyboardLayout(0);
+        var hkl = Layout;
         uint scan = MapVirtualKeyExW((uint)vk, 0, hkl);
-        int n = ToUnicodeEx((uint)vk, scan, state, buf, 8, 0x4, hkl);
-        return n <= 0 ? null : new string(buf, 0, n);
+        int n = ToUnicodeEx((uint)vk, scan, state, buf, 8, 0, hkl);
+        if (n < 0) return (null, true);
+        return (n == 0 ? null : new string(buf, 0, n), false);
     }
 
     /// <summary>
@@ -152,24 +236,35 @@ internal static partial class KeyInput
     /// the macOS app does: libghostty encodes ctrl sequences itself.
     /// </summary>
     public static InputKey Build(
-        InputAction action, VirtualKey vk, uint scanCode, bool extended, Mods mods, string? text,
-        out bool hasText)
+        InputAction action, VirtualKey vk, uint scanCode, bool extended, Mods mods, ref string? text)
     {
-        if (scanCode == 0) scanCode = MapVirtualKeyExW((uint)vk, 0 /* VK_TO_VSC */, GetKeyboardLayout(0));
+        if (scanCode == 0) scanCode = MapVirtualKeyExW((uint)vk, 0 /* VK_TO_VSC */, Layout);
 
         if (text is not null && text.Length > 0 && text[0] < 0x20) text = null;
         if (text == "\x7f") text = null;
-        hasText = text is not null;
 
-        // Modifiers used to produce the text are "consumed" so libghostty
-        // doesn't also treat them as ctrl/alt chords (AltGr on European
-        // layouts, shift for capitals).
-        Mods consumed = Mods.None;
-        if (hasText)
-        {
-            consumed |= mods & (Mods.Shift | Mods.ShiftRight);
-            if (AltGrActive(mods)) consumed |= Mods.Ctrl | Mods.Alt | Mods.AltRight | Mods.CtrlRight;
-        }
+        // Ctrl+letter: Windows delivers the C0 byte (dropped above), so
+        // send the character the layout gives without ctrl instead, as the
+        // macOS app does. libghostty then applies ctrl itself. Without this
+        // it falls back to the physical key, and Ctrl+Z on AZERTY (the key
+        // where US has W) would send ^W.
+        if (text is null && (mods & Mods.Ctrl) != 0 && !AltGrActive(mods))
+            text = PrintableWithoutCtrl(vk, scanCode, mods);
+        bool hasText = text is not null;
+
+        // Windows reports AltGr as left Ctrl + right Alt. When AltGr made the
+        // text (@ and { on German, @ and # on AZERTY) the key is not a
+        // ctrl/alt chord at all, so drop both: marking them consumed is not
+        // enough, because the legacy encoder turns any text with ctrl held
+        // into a C0 byte (@ -> NUL, { -> ESC), and AltGr must not trigger
+        // ctrl+alt bindings. Other platforms report AltGr as its own level-3
+        // modifier, so libghostty never sees ctrl there either.
+        if (hasText && AltGrActive(mods))
+            mods &= ~(Mods.Ctrl | Mods.CtrlRight | Mods.Alt | Mods.AltRight);
+
+        // Shift used to produce the text is "consumed" so libghostty doesn't
+        // also treat it as part of a chord.
+        Mods consumed = hasText ? mods & (Mods.Shift | Mods.ShiftRight) : Mods.None;
 
         return new InputKey
         {

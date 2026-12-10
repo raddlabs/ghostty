@@ -227,10 +227,24 @@ internal static class TestPipe
                         default: return Error($"unknown modifier {m}");
                     }
                 }
-                var text = Input.KeyInput.TextFor(vk, mods);
-                if (down) terminal.SendKey(Native.InputAction.Press, vk, 0, false, mods, text);
-                if (up) terminal.SendKey(Native.InputAction.Release, vk, 0, false, mods, null);
-                return Ok(new { text });
+                var (text, dead) = down ? Input.KeyInput.TextFor(vk, mods) : (null, false);
+                // A dead key sends nothing, as in HandleKey; the next key composes.
+                if (dead) return Ok(new { text, dead });
+                var (scan, ext) = Input.KeyInput.ScanFor(vk);
+                if (down) terminal.SendKey(Native.InputAction.Press, vk, scan, ext, mods, text);
+                if (up) terminal.SendKey(Native.InputAction.Release, vk, scan, ext, mods, null);
+                return Ok(new { text, dead, scan, ext });
+            }
+            case "layout":
+            {
+                // layout <KLID>|reset: translate injected keys with another
+                // keyboard layout (00000407 German, 0000040C French AZERTY).
+                try
+                {
+                    var r = Input.KeyInput.SetLayoutOverride(arg is "" or "reset" ? null : arg);
+                    return Ok(new { layout = r });
+                }
+                catch (ArgumentException ex) { return Error(ex.Message); }
             }
             case "framestats":
             {

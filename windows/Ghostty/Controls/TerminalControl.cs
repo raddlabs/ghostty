@@ -419,8 +419,10 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     public unsafe void SendKey(InputAction action, VirtualKey vk, uint scanCode, bool extended, Mods mods, string? text)
     {
         if (Surface == 0) return;
-        var key = KeyInput.Build(action, vk, scanCode, extended, mods, text, out bool hasText);
-        if (hasText)
+        // Build may replace the text (C0 bytes dropped, Ctrl+letter given
+        // its printable character), so send what it returns.
+        var key = KeyInput.Build(action, vk, scanCode, extended, mods, ref text);
+        if (text is not null)
         {
             var bytes = Encoding.UTF8.GetBytes(text! + "\0");
             fixed (byte* p = bytes)
