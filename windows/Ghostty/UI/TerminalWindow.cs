@@ -469,9 +469,13 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     // ---- Window events -------------------------------------------------------
 
+    /// <summary>Is this the active (foreground) window?</summary>
+    public bool IsActive { get; private set; }
+
     void OnActivated(object sender, WindowActivatedEventArgs args)
     {
         bool active = args.WindowActivationState != WindowActivationState.Deactivated;
+        IsActive = active;
         if (active)
         {
             WindowManager.SetFocused(this);

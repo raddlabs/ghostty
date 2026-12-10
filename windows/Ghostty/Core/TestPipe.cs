@@ -246,6 +246,81 @@ internal static class TestPipe
                 }
                 catch (ArgumentException ex) { return Error(ex.Message); }
             }
+            case "mouse":
+            {
+                // mouse <press|release|move> <x> <y> [left|right|middle] [ctrl shift alt] [pane=N]
+                // through the control's pointer path (DIPs). A right press
+                // that libghostty leaves unconsumed opens the context menu.
+                // pane=N targets the active tab's Nth pane (default: focused).
+                var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+                if (parts.FirstOrDefault(p => p.StartsWith("pane=")) is { } paneArg)
+                {
+                    parts.Remove(paneArg);
+                    var panes = window?.ActiveTab?.Terminals.ToList() ?? [];
+                    int n = int.Parse(paneArg[5..]);
+                    if (n < 0 || n >= panes.Count) return Error($"no pane {n}");
+                    terminal = panes[n];
+                }
+                if (terminal is null) return Error("no terminal");
+                if (parts.Count < 3) return Error("usage: mouse <press|release|move> <x> <y> [button] [mods] [pane=N]");
+                var at = Point(parts[1], parts[2]);
+                var button = Native.MouseButton.Left;
+                var mods = Native.Mods.None;
+                foreach (var m in parts.Skip(3))
+                {
+                    switch (m)
+                    {
+                        case "left": button = Native.MouseButton.Left; break;
+                        case "right": button = Native.MouseButton.Right; break;
+                        case "middle": button = Native.MouseButton.Middle; break;
+                        case "ctrl": mods |= Native.Mods.Ctrl; break;
+                        case "shift": mods |= Native.Mods.Shift; break;
+                        case "alt": mods |= Native.Mods.Alt; break;
+                        default: return Error($"unknown option {m}");
+                    }
+                }
+                switch (parts[0])
+                {
+                    case "move":
+                        terminal.SendMousePos(at, mods);
+                        return Ok(new { });
+                    case "press":
+                    case "release":
+                    {
+                        bool consumed = terminal.SendMouseButton(at, button, parts[0] == "press", mods);
+                        bool menu = false;
+                        if (parts[0] == "press" && button == Native.MouseButton.Right && !consumed)
+                        {
+                            terminal.ShowContextMenu(at);
+                            menu = true;
+                        }
+                        return Ok(new { consumed, menu, items = menu ? terminal.LastContextMenu : null });
+                    }
+                    default: return Error($"unknown mouse action {parts[0]}");
+                }
+            }
+            case "menuclose":
+                terminal?.HideContextMenu();
+                return Ok(new { });
+            case "menuinvoke":
+                // menuinvoke <title>: run a context menu item as a click would.
+                if (terminal is null) return Error("no terminal");
+                return terminal.InvokeContextMenuItem(arg) ? Ok(new { }) : Error($"no enabled item {arg}");
+            case "scroll":
+            {
+                // scroll <wheelDelta> [h]: 120 per notch; other values are
+                // precision (touchpad) deltas.
+                if (terminal is null) return Error("no terminal");
+                var parts = arg.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length < 1 || !int.TryParse(parts[0], out int wd)) return Error("usage: scroll <delta> [h]");
+                terminal.SendScroll(wd, parts.Skip(1).Contains("h"));
+                return Ok(new { });
+            }
+            case "selection":
+            {
+                if (terminal is null) return Error("no terminal");
+                return Ok(new { text = terminal.SelectionText() });
+            }
             case "framestats":
             {
                 // framestats [reset]: presented frames and interval percentiles
@@ -318,6 +393,7 @@ internal static class TestPipe
                 focused = t.Focused == x,
                 surface = x.Surface != 0,
                 frames = x.Stats.Frames,
+                grid = x.Grid(),
                 width = Math.Round(x.ActualWidth),
                 height = Math.Round(x.ActualHeight),
             }).ToArray(),

@@ -2568,12 +2568,19 @@ keybind: Keybinds = .{},
 ///
 /// Valid values:
 ///   * `primary-paste` - Paste from the selection clipboard on Linux.
-///      Does nothing on macOS.
+///      Does nothing on macOS. On Windows it pastes Ghostty's private
+///      selection buffer, which is only filled when `copy-on-select` is
+///      `primary` (the Windows default is `none`).
 ///   * `clipboard-paste` - Paste from the system clipboard.
 ///   * `ignore` - Do nothing, ignore the middle click.
 ///
-/// The default value is `primary-paste`.
-@"middle-click-action": MiddleClickAction = .@"primary-paste",
+/// The default value is `primary-paste`, except on Windows where it is
+/// `clipboard-paste` (as in mintty and PuTTY), since nothing fills the
+/// selection buffer by default there.
+@"middle-click-action": MiddleClickAction = if (builtin.target.os.tag == .windows)
+    .@"clipboard-paste"
+else
+    .@"primary-paste",
 
 /// The time in milliseconds between clicks to consider a click a repeat
 /// (double, triple, etc.) or an entirely new single click. A value of zero will

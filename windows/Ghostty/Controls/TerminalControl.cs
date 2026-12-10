@@ -487,9 +487,27 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     public void SendMousePos(Windows.Foundation.Point p, Mods mods)
     {
         if (Surface == 0) return;
+        bool moved = Math.Abs(p.X - _pointer.X) >= 1 || Math.Abs(p.Y - _pointer.Y) >= 1;
         _pointer = p;
         PlaceLinkBanner();
+        if (moved) FocusFollowsMouse();
         G.SurfaceMousePos(Surface, p.X, p.Y, mods);
+    }
+
+    /// <summary>
+    /// focus-follows-mouse: take focus when the pointer moves over this
+    /// terminal in the active window, but only from another terminal, so
+    /// the command palette, dialogs and title boxes keep focus (as
+    /// SurfaceView_AppKit.mouseMoved). Only real movement counts: a resize
+    /// under a still pointer must not move focus.
+    /// </summary>
+    void FocusFollowsMouse()
+    {
+        if (FocusState != FocusState.Unfocused || XamlRoot is null) return;
+        if (!GhosttyHost.GetBool("focus-follows-mouse")) return;
+        if (Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) is not TerminalControl) return;
+        if (UI.WindowManager.All.FirstOrDefault(w => w.Hwnd == Owner.Hwnd) is not { IsActive: true }) return;
+        FocusTerminal();
     }
 
     /// <summary>A button changed at <paramref name="p"/>. Returns whether
@@ -505,9 +523,118 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     {
         if (Surface == 0) return;
         Focus(FocusState.Pointer);
+        var point = e.GetCurrentPoint(_panel);
+        bool right = point.Properties.PointerUpdateKind == PointerUpdateKind.RightButtonPressed;
+        if (right)
+        {
+            // With right-click-action = context-menu libghostty selects the
+            // word under the pointer and leaves the press unconsumed; the
+            // menu is ours to show (as SurfaceView_AppKit.rightMouseDown).
+            // Don't capture: the flyout takes the pointer.
+            if (!SendButton(e)) ShowContextMenu(point.Position);
+            e.Handled = true;
+            return;
+        }
         CapturePointer(e.Pointer);
         SendButton(e);
         e.Handled = true;
+    }
+
+    // ---- Context menu (port of SurfaceView_AppKit.menu(for:)) -----------------
+
+    /// <summary>Titles of the last context menu shown, with "(disabled)"
+    /// for disabled items (for tests).</summary>
+    public string[]? LastContextMenu { get; private set; }
+
+    MenuFlyout? _contextMenu;
+
+    /// <summary>Show the terminal context menu at <paramref name="at"/> (DIPs).</summary>
+    public void ShowContextMenu(Windows.Foundation.Point at)
+    {
+        if (Surface == 0) return;
+        var menu = new MenuFlyout();
+        void Item(string title, string? action)
+        {
+            var mi = new MenuFlyoutItem { Text = title, IsEnabled = action is not null };
+            if (action is not null)
+            {
+                if (UI.WindowMenu.ShortcutText(action) is { } shortcut)
+                    mi.KeyboardAcceleratorTextOverride = shortcut;
+                mi.Click += (_, _) =>
+                {
+                    if (!PerformBindingAction(action)) GhosttyHost.Log($"binding action failed: {action}");
+                    FocusTerminal();
+                };
+            }
+            menu.Items.Add(mi);
+        }
+        void Sep() => menu.Items.Add(new MenuFlyoutSeparator());
+
+        if (G.SurfaceHasSelection(Surface) != 0) Item("Copy", "copy_to_clipboard");
+        Item("Paste", "paste_from_clipboard");
+        Sep();
+        Item("Split Right", "new_split:right");
+        Item("Split Left", "new_split:left");
+        Item("Split Down", "new_split:down");
+        Item("Split Up", "new_split:up");
+        Sep();
+        Item("Close Split", "close_surface");
+        Sep();
+        Item("Reset Terminal", "reset");
+        // Not yet on Windows: disabled until they land.
+        Item("Toggle Terminal Inspector", null);   // #59
+        Item("Terminal Read-only", null);          // #58 (indicator)
+        Sep();
+        Item("Change Tab Title...", null);         // #61
+        Item("Change Terminal Title...", null);    // #61
+
+        LastContextMenu = menu.Items.OfType<MenuFlyoutItem>()
+            .Select(i => i.IsEnabled ? i.Text : i.Text + " (disabled)").ToArray();
+        _contextMenu?.Hide();
+        _contextMenu = menu;
+        menu.ShowAt(_panel, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions { Position = at });
+    }
+
+    /// <summary>Close the context menu if it is open (for tests).</summary>
+    public void HideContextMenu() => _contextMenu?.Hide();
+
+    /// <summary>
+    /// Invoke a context menu item by title through its automation peer, as
+    /// a click would (for tests). False if there is no such enabled item.
+    /// </summary>
+    public bool InvokeContextMenuItem(string title)
+    {
+        var item = _contextMenu?.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text == title);
+        if (item is null || !item.IsEnabled) return false;
+        var peer = new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(item);
+        peer.Invoke();
+        _contextMenu?.Hide();
+        return true;
+    }
+
+    /// <summary>Columns, rows and cell size in DIPs (for tests).</summary>
+    public object? Grid()
+    {
+        if (Surface == 0) return null;
+        var s = G.SurfaceGetSize(Surface);
+        double scale = XamlRoot?.RasterizationScale ?? 1.0;
+        return new { columns = s.Columns, rows = s.Rows, cellWidth = s.CellWidthPx / scale, cellHeight = s.CellHeightPx / scale };
+    }
+
+    /// <summary>The selected text, or null without a selection.</summary>
+    public unsafe string? SelectionText()
+    {
+        if (Surface == 0 || G.SurfaceHasSelection(Surface) == 0) return null;
+        GhosttyText text = default;
+        if (G.SurfaceReadSelection(Surface, &text) == 0) return null;
+        try
+        {
+            return text.Text == 0 ? "" : Utf8.FromPtr(text.Text, text.TextLen) ?? "";
+        }
+        finally
+        {
+            G.SurfaceFreeText(Surface, &text);
+        }
     }
 
     // ---- Link hover banner (port of macOS URLHoverBanner) -----------------
@@ -599,16 +726,37 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     {
         if (Surface == 0) return;
         var props = e.GetCurrentPoint(_panel).Properties;
-        double delta = props.MouseWheelDelta / 120.0;
-        // Precision touchpads report fractions of a notch.
-        bool precise = props.MouseWheelDelta % 120 != 0;
+        SendScroll(props.MouseWheelDelta, props.IsHorizontalMouseWheel);
+        e.Handled = true;
+    }
+
+    /// <summary>
+    /// Scroll by a wheel delta (120 per notch). Precision touchpads report
+    /// fractions of a notch; libghostty takes precision scrolls in pixels
+    /// and notched ones in notches (times mouse-scroll-multiplier).
+    /// Used by the wheel handler and the test pipe.
+    /// </summary>
+    public void SendScroll(int wheelDelta, bool horizontal)
+    {
+        if (Surface == 0 || wheelDelta == 0) return;
+        bool precise = wheelDelta % 120 != 0;
+        double delta;
+        if (precise)
+        {
+            // One notch is three lines, as for a notched wheel at the default
+            // multiplier, so a touchpad moves at the same speed.
+            double cell = Math.Max(1, G.SurfaceGetSize(Surface).CellHeightPx);
+            delta = wheelDelta / 120.0 * 3 * cell;
+        }
+        else
+        {
+            delta = wheelDelta / 120.0;
+        }
         int scrollMods = precise ? 1 : 0;
-        if (precise) delta *= 3; // match the feel of notched wheels (3 lines)
-        if (props.IsHorizontalMouseWheel)
+        if (horizontal)
             G.SurfaceMouseScroll(Surface, delta, 0, scrollMods);
         else
             G.SurfaceMouseScroll(Surface, 0, delta, scrollMods);
-        e.Handled = true;
     }
 
     // ---- Helpers for the window -----------------------------------------------
