@@ -262,11 +262,14 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         foreach (var t in _tabs)
         {
             var title = t.TitleOverride ?? t.Focused.Title;
+            // A bell anywhere in the tab marks the tab.
+            if (t.Terminals.Any(x => x.Bell)) title = "🔔 " + title;
             t.Item.Header = title;
             ToolTipService.SetToolTip(t.Item, title);
         }
         var active = _windowTitle
             ?? (ActiveTab is null ? "Ghostty" : ActiveTab.TitleOverride ?? ActiveTab.Focused.Title);
+        if (_windowTitle is null && ActiveTab?.Focused.Bell == true) active = "🔔 " + active;
         Title = active;
         _titleText.Text = active;
     }

@@ -158,6 +158,14 @@ internal static unsafe class GhosttyHost
         return Get(key, &v) ? v != 0 : fallback;
     }
 
+    /// <summary>An integer or packed-flags option (packed structs come back
+    /// as their backing integer).</summary>
+    public static uint GetUInt(string key, uint fallback)
+    {
+        uint v = 0;
+        return Get(key, &v) ? v : fallback;
+    }
+
     public static double GetDouble(string key, double fallback)
     {
         double v = 0;

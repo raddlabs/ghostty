@@ -179,8 +179,20 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         G.SurfaceSetSize(Surface, w, h);
     }
 
+    /// <summary>The bell rang and the surface has not been focused or typed
+    /// into since (bell-features = title shows a bell).</summary>
+    public bool Bell { get; private set; }
+
+    public void SetBell(bool on)
+    {
+        if (Bell == on) return;
+        Bell = on;
+        Owner.SurfaceTitleChanged(this);
+    }
+
     void SetFocused(bool focused)
     {
+        if (focused) SetBell(false);
         if (_focused == focused) return;
         _focused = focused;
         if (Surface != 0) G.SurfaceSetFocus(Surface, focused);
@@ -419,6 +431,8 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     public unsafe void SendKey(InputAction action, VirtualKey vk, uint scanCode, bool extended, Mods mods, string? text)
     {
         if (Surface == 0) return;
+        // Any key press clears the bell indicator (as macOS keyDown).
+        if (action == InputAction.Press) SetBell(false);
         // Build may replace the text (C0 bytes dropped, Ctrl+letter given
         // its printable character), so send what it returns.
         var key = KeyInput.Build(action, vk, scanCode, extended, mods, ref text);

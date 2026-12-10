@@ -233,7 +233,19 @@ internal static class SplitTree
         }
 
         tab.Focused = created;
-        created.Loaded += (_, _) => created.FocusTerminal();
+        // Focus the new pane once it is in the tree. Queue it at low
+        // priority so it runs after `from` has been re-attached (for left
+        // and up splits the new pane loads first and `from` would otherwise
+        // end up focused), and only once: Loaded fires again whenever the
+        // pane is re-parented by a later split, which must not steal focus.
+        void FocusOnce(object sender, RoutedEventArgs e)
+        {
+            created.Loaded -= FocusOnce;
+            created.DispatcherQueue.TryEnqueue(
+                Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+                () => { if (tab.Focused == created) created.FocusTerminal(); });
+        }
+        created.Loaded += FocusOnce;
         return created;
     }
 
