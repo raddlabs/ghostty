@@ -831,6 +831,18 @@ test "powershell" {
 
     // No script, no integration.
     try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh" }, "/nonexistent") == null);
+
+    if (comptime builtin.os.tag == .windows) {
+        // A quoted path with spaces keeps its backslashes (Windows
+        // command-line rules, not the general shell parser).
+        const quoted = "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoLogo";
+        const command = try setupPowerShell(alloc, .{ .shell = quoted }, res.path);
+        const argv = command.?.direct;
+        try testing.expectEqual(5, argv.len);
+        try testing.expectEqualStrings("C:\\Program Files\\PowerShell\\7\\pwsh.exe", argv[0]);
+        try testing.expectEqualStrings("-NoLogo", argv[1]);
+        try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = quoted }));
+    }
 }
 
 fn setupXdgDataDirs(

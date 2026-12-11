@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
 const formatterpkg = @import("formatter.zig");
@@ -113,19 +114,44 @@ pub const Command = union(enum) {
     /// For shell commands, this will use Zig's ArgIteratorGeneral as
     /// a best effort shell string parser. This is not guaranteed to be
     /// 100% accurate, but it works for common cases. This requires allocation.
+    ///
+    /// On Windows, shell commands are split with the Windows command-line
+    /// rules (CommandLineToArgvW) instead, as termio's Exec does, so a
+    /// quoted path like `"C:\Program Files\x.exe"` keeps its backslashes.
     pub fn argIterator(
         self: *const Self,
         alloc: Allocator,
     ) Allocator.Error!ArgIterator {
         return switch (self.*) {
             .direct => |v| .{ .direct = .{ .args = v } },
-            .shell => |v| .{ .shell = try .init(alloc, v) },
+            .shell => |v| shell: {
+                if (comptime builtin.os.tag == .windows) {
+                    const line = std.unicode.wtf8ToWtf16LeAlloc(alloc, v) catch |err| switch (err) {
+                        error.OutOfMemory => return error.OutOfMemory,
+                        // Not valid WTF-8: fall back to the general parser.
+                        else => break :shell .{ .shell = try .init(alloc, v) },
+                    };
+                    errdefer alloc.free(line);
+                    break :shell .{ .windows = .{
+                        .alloc = alloc,
+                        .line = line,
+                        .inner = try .init(alloc, line),
+                    } };
+                }
+                break :shell .{ .shell = try .init(alloc, v) };
+            },
         };
     }
 
     /// Iterates over each argument in the command.
     pub const ArgIterator = union(enum) {
         shell: std.process.Args.IteratorGeneral(.{}),
+        windows: struct {
+            alloc: Allocator,
+            /// The command as WTF-16, which the iterator reads from.
+            line: []const u16,
+            inner: std.process.Args.Iterator.Windows,
+        },
         direct: struct {
             i: usize = 0,
             args: []const [:0]const u8,
@@ -137,6 +163,7 @@ pub const Command = union(enum) {
         pub fn next(self: *ArgIterator) ?[:0]const u8 {
             return switch (self.*) {
                 .shell => |*v| v.next(),
+                .windows => |*v| v.inner.next(),
                 .direct => |*v| {
                     if (v.i >= v.args.len) return null;
                     defer v.i += 1;
@@ -148,6 +175,10 @@ pub const Command = union(enum) {
         pub fn deinit(self: *ArgIterator) void {
             switch (self.*) {
                 .shell => |*v| v.deinit(),
+                .windows => |*v| {
+                    v.inner.deinit();
+                    v.alloc.free(v.line);
+                },
                 .direct => {},
             }
         }

@@ -26,6 +26,7 @@ pwsh windows/tests/actiontest.ps1
 | `clipboardtest.ps1` | Unsafe-paste dialog, `copy-on-select = primary` with `paste_from_selection`, `copy_to_clipboard`, OSC 52 write and read (saves and restores the clipboard) (#27) |
 | `instancetest.ps1` | Single instance and IPC: a plain second launch, `+new-window` and `+new-tab` reach the running instance; config arguments run a separate one; the pipe's DACL (#31) |
 | `linktest.ps1` | Ctrl+click on OSC 8 links: `.bat` and UNC are blocked (the `.bat` doesn't run), other schemes ask (#37) |
+| `quotetest.ps1` | A program under a path with spaces runs from `command` and from `+new-window -e`, with spaced arguments intact (#82) |
 | `tabmovetest.ps1` | `move_tab_to_new_window`: splits, scrollback and live shells move, and the shells survive closing the original window (#28) |
 
 `launch.ps1` starts the Debug build and prints its PID. `gt.ps1 <pid> <command>...` sends pipe commands; a `sleep <ms>` argument waits instead of sending. Prefix a command with `w=N ` to target window N (in creation order) instead of the focused one. In `text`, write `

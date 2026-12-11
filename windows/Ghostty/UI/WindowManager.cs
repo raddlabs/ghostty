@@ -55,8 +55,9 @@ internal sealed partial class WindowManager : IAppActions
             var a = args[i];
             if (a == "-e")
             {
-                // Windows commands are one string; libghostty splits it.
-                command = string.Join(' ', args.Skip(i + 1));
+                // Windows commands are one string, which libghostty splits
+                // with the Windows rules; quote so the argv survives.
+                command = CommandLine.Join(args.Skip(i + 1));
                 break;
             }
             if (a.StartsWith("--command=", StringComparison.Ordinal)) command = a["--command=".Length..];

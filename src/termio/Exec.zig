@@ -2047,10 +2047,10 @@ fn execCommand(
                 // (extra process in the tree, per-process cmd AutoRun
                 // state not reaching the user's actual shell).
                 //
-                // Values with arguments are split on whitespace. This
-                // does not honor Windows CLI quoting rules; users who
-                // need quoted arguments should use the direct command
-                // form, which takes an argv array as-is.
+                // Values with arguments are split with the Windows
+                // command-line rules (CommandLineToArgvW), so a quoted
+                // program path or argument may contain spaces:
+                // `"C:\Program Files\Git\bin\bash.exe" --login`.
                 //
                 // Note we don't free any of the memory below since it is
                 // allocated in the arena.
@@ -2067,9 +2067,10 @@ fn execCommand(
                         try alloc.dupe(u8, v);
                     try args.append(alloc, try alloc.dupeSentinel(u8, argv0, 0));
                 } else {
-                    var it = std.mem.tokenizeAny(u8, v, " \t");
-                    while (it.next()) |tok| {
-                        try args.append(alloc, try alloc.dupeSentinel(u8, tok, 0));
+                    var it = try command.argIterator(alloc);
+                    defer it.deinit();
+                    while (it.next()) |arg| {
+                        try args.append(alloc, try alloc.dupeSentinel(u8, arg, 0));
                     }
                 }
                 break :shell try args.toOwnedSlice(alloc);
@@ -2349,6 +2350,45 @@ test "execCommand windows: shell with args is split on whitespace" {
     try testing.expectEqual(2, result.len);
     try testing.expectEqualStrings("wsl", result[0]);
     try testing.expectEqualStrings("~", result[1]);
+}
+
+test "execCommand windows: shell args follow Windows quoting" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    const Passwd = struct {
+        fn get(_: Allocator) !PasswdEntry {
+            return .{};
+        }
+    };
+
+    // A quoted program path with spaces.
+    {
+        const result = try execCommand(alloc, .{
+            .shell = "\"C:\\Program Files\\Git\\bin\\bash.exe\" --login",
+        }, Passwd);
+        try testing.expectEqual(2, result.len);
+        try testing.expectEqualStrings("C:\\Program Files\\Git\\bin\\bash.exe", result[0]);
+        try testing.expectEqualStrings("--login", result[1]);
+    }
+
+    // A quoted argument, an escaped quote and a trailing backslash
+    // before a closing quote.
+    {
+        const result = try execCommand(alloc, .{
+            .shell = "cmd.exe /k \"echo a b\" say\\\"hi\\\" \"C:\\dir\\\\\"",
+        }, Passwd);
+        try testing.expectEqual(5, result.len);
+        try testing.expectEqualStrings("cmd.exe", result[0]);
+        try testing.expectEqualStrings("/k", result[1]);
+        try testing.expectEqualStrings("echo a b", result[2]);
+        try testing.expectEqualStrings("say\"hi\"", result[3]);
+        try testing.expectEqualStrings("C:\\dir\\", result[4]);
+    }
 }
 
 test "execCommand windows: direct command is passed through unchanged" {
