@@ -1,8 +1,10 @@
 # Ghostty shell integration for PowerShell 7+ (pwsh) and Windows PowerShell 5.1.
 #
 # Ghostty loads this automatically after your profile, by starting the shell
-# with `-NoExit -Command ". <this file>"`. To load it yourself (for example
-# with `shell-integration = none`), add this to $PROFILE:
+# with `-NoExit -Command` and running this file's text as a script block (so
+# execution policy, which applies to files, can't block it). To load it
+# yourself (for example with `shell-integration = none`), add this to
+# $PROFILE:
 #
 #   if ($env:GHOSTTY_RESOURCES_DIR) {
 #       . "$env:GHOSTTY_RESOURCES_DIR/shell-integration/powershell/ghostty.ps1"
@@ -29,7 +31,11 @@ $global:__GhosttyState = @{
     OriginalPrompt   = $function:prompt
     OriginalReadLine = $null
     CommandRunning   = $false
+    LastHistoryId    = 0
 }
+$__ghosttyLast = Get-History -Count 1
+if ($__ghosttyLast) { $global:__GhosttyState.LastHistoryId = $__ghosttyLast.Id }
+Remove-Variable __ghosttyLast
 
 if ($global:__GhosttyState.Features -contains 'path' -and $env:GHOSTTY_BIN_DIR) {
     $sep = [IO.Path]::PathSeparator
@@ -75,6 +81,17 @@ function global:prompt {
     $bel = [char]7
     $out = ''
 
+    # Without PSReadLine (Windows PowerShell under the default Restricted
+    # policy can't load it) nothing sees the command start, so learn that a
+    # command ran from the history instead.
+    if (-not $state.OriginalReadLine) {
+        $last = Get-History -Count 1
+        if ($last -and $last.Id -ne $state.LastHistoryId) {
+            $state.LastHistoryId = $last.Id
+            $state.CommandRunning = $true
+        }
+    }
+
     if ($state.CommandRunning) {
         $exit = 0
         if (-not $ok) {
@@ -108,8 +125,13 @@ function global:prompt {
     $global:LASTEXITCODE = $code
 
     # PSReadLine prints its own "> " continuation prompts; only the main
-    # prompt carries the marks.
-    "$out$original$esc]133;B$bel"
+    # prompt carries the marks. Without PSReadLine there is no hook to send
+    # 133;C when a command starts, so end the prompt with 133;I instead:
+    # input ends at the end of the line, and what follows (the command's
+    # output) counts as output.
+    $end = 'B'
+    if (-not $state.OriginalReadLine) { $end = 'I' }
+    "$out$original$esc]133;$end$bel"
 }
 
 # PSReadLine reads the command line through PSConsoleHostReadLine: wrap it

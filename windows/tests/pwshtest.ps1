@@ -1,5 +1,9 @@
 # PowerShell shell integration (#39): prompt marks, working directory,
-# command-finished, jump_to_prompt and the title, in the default shell.
+# command-finished, jump_to_prompt and the title. Runs in the default shell
+# (pwsh), or another one with -Shell powershell.exe (Windows PowerShell 5.1).
+# launch.ps1 drops PSExecutionPolicyPreference, so the shell runs under the
+# machine's real execution policy (5.1 defaults to Restricted).
+param([string]$Shell = "")
 $S = $PSScriptRoot
 function J($id, [string[]]$c) { (& "$S\gt.ps1" $id @c | Select -Last 1) | ConvertFrom-Json }
 function Run-Steps($id) { & "$S\gt.ps1" $id @args | Out-Null }
@@ -8,9 +12,17 @@ function Check($name, $got, $want) { $ok = "$got" -eq "$want"; $results.Add(("{0
 function Pane($id) { $w = (J $id "state").windows[0]; $w.tabs[$w.activeTab].panes | ? focused | Select -First 1 }
 function Lines($id) { (J $id "read").text -split "`n" }
 
-$id = & "$S\launch.ps1" -AppArgs @('--confirm-close-surface=true')
+$launchArgs = @('--confirm-close-surface=true')
+if ($Shell) { $launchArgs += "--command=$Shell" }
+$id = & "$S\launch.ps1" -AppArgs $launchArgs
 try {
   Run-Steps $id "sleep 3000"
+  Check "no integration error printed" ([bool]((J $id "read").text -match 'cannot be loaded|integration failed')) False
+  # Windows PowerShell under the default Restricted policy can't load
+  # PSReadLine (in any terminal); the integration then falls back to
+  # history and OSC 133;I: prompts, busy detection and the directory work,
+  # but nothing sends 133;C, so no exit codes and no command title.
+  $psrl = -not ((J $id "read").text -match 'Cannot load PSReadline')
   $p = Pane $id
   Check "idle prompt: no close confirmation" $p.needsConfirm False
   Check "pwd reported at start" ($p.pwd -eq $HOME) True
@@ -22,15 +34,15 @@ try {
 
   Run-Steps $id 'text cmd /c exit 7\n' "sleep 1500"
   $p = Pane $id
-  Check "command finished reported" ($p.commandsFinished -ge 2) True
-  Check "exit code reported" $p.lastExitCode 7
+  if ($psrl) { Check "command finished reported" ($p.commandsFinished -ge 2) True }
+  if ($psrl) { Check "exit code reported" $p.lastExitCode 7 }
   Run-Steps $id 'text Write-Output ok\n' "sleep 1200"
-  Check "success reports 0" (Pane $id).lastExitCode 0
+  if ($psrl) { Check "success reports 0" (Pane $id).lastExitCode 0 }
 
   Run-Steps $id 'text Start-Sleep 60\n' "sleep 1500"
   $p = Pane $id
   Check "running command: confirmation needed" $p.needsConfirm True
-  Check "title is the command" $p.title 'Start-Sleep 60'
+  if ($psrl) { Check "title is the command" $p.title 'Start-Sleep 60' }
   Run-Steps $id "key C ctrl" "sleep 1500"
   Check "back at prompt after Ctrl+C" (Pane $id).needsConfirm False
 

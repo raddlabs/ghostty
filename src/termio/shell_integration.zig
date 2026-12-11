@@ -651,8 +651,10 @@ test "bash: missing resources" {
 /// from `XDG_DATA_DIRS` when integration is complete.
 /// PowerShell has no startup hook we can point at a file without
 /// touching the user's profile, so start it as
-/// `<exe> <args> -NoExit -Command ". '<script>'"`: the profile loads first,
-/// then our script wraps whatever prompt it set. The result is a direct
+/// `<exe> <args> -NoExit -Command <run the script's text>`: the profile
+/// loads first, then our script wraps whatever prompt it set. The text is
+/// run as a script block rather than dot-sourcing the file, so execution
+/// policy (which applies to files) can't block it. The result is a direct
 /// (argv) command because the Windows shell form splits on whitespace and
 /// the script path may contain spaces.
 ///
@@ -694,14 +696,19 @@ fn setupPowerShell(
         }
     }
 
-    // Single-quoted PowerShell string: a quote is escaped by doubling it.
+    // Run the script's text rather than the file: execution policy applies
+    // to script files, and Windows PowerShell 5.1 defaults to Restricted on
+    // client Windows (RemoteSigned also blocks a file extracted from a
+    // downloaded zip), which would print an error in every new terminal.
+    // A failure inside the script becomes a single warning.
     var source: std.ArrayList(u8) = .empty;
-    try source.appendSlice(alloc, ". '");
+    try source.appendSlice(alloc, "try { . ([scriptblock]::Create([IO.File]::ReadAllText('");
+    // Single-quoted PowerShell string: a quote is escaped by doubling it.
     for (script_path) |c| {
         if (c == '\'') try source.append(alloc, '\'');
         try source.append(alloc, c);
     }
-    try source.append(alloc, '\'');
+    try source.appendSlice(alloc, "'))) } catch { Write-Warning \"Ghostty shell integration failed: $_\" }");
 
     if (!no_exit) try args.append(alloc, "-NoExit");
     try args.append(alloc, "-Command");
@@ -781,7 +788,11 @@ test "powershell" {
     defer res.deinit();
 
     const script = try std.fs.path.join(alloc, &.{ res.path, "shell-integration", "powershell", "ghostty.ps1" });
-    const source = try std.mem.concat(alloc, u8, &.{ ". '", script, "'" });
+    const source = try std.mem.concat(alloc, u8, &.{
+        "try { . ([scriptblock]::Create([IO.File]::ReadAllText('",
+        script,
+        "'))) } catch { Write-Warning \"Ghostty shell integration failed: $_\" }",
+    });
 
     {
         const command = try setupPowerShell(alloc, .{ .shell = "pwsh.exe" }, res.path);

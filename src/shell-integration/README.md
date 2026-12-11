@@ -98,9 +98,12 @@ use ghostty *
 
 Automatic PowerShell shell integration covers PowerShell 7+ (`pwsh`) and
 Windows PowerShell 5.1 (`powershell`). Ghostty starts the shell as
-`<shell> <args> -NoExit -Command ". '<resources>/shell-integration/powershell/ghostty.ps1'"`,
-so the user's profile loads first and the script wraps whatever `prompt`
-function it defined (prompt themes included). Arguments that make the session
+`<shell> <args> -NoExit -Command <command>`, where the command reads
+`<resources>/shell-integration/powershell/ghostty.ps1` and runs its text as a
+script block. The user's profile loads first and the script wraps whatever
+`prompt` function it defined (prompt themes included). Running the text
+instead of dot-sourcing the file means execution policy, which applies to
+script files (5.1 defaults to `Restricted` on client Windows), can't block it. Arguments that make the session
 non-interactive or run something else (`-Command`, `-File`, `-EncodedCommand`,
 `-CommandWithArgs`, `-NonInteractive`, or a script path) disable the automatic
 integration.
