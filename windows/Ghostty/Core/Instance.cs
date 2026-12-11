@@ -20,7 +20,10 @@ namespace Ghostty.Core;
 /// Which launches join the running instance follows upstream's
 /// `gtk-single-instance = detect`: a launch with no arguments (other than
 /// `--class`) does; any other argument means custom configuration, which a
-/// running instance can't apply, so that launch runs on its own.
+/// running instance can't apply, so that launch runs on its own and doesn't
+/// serve. An elevated Ghostty never joins or serves. A window opened for a
+/// plain launch starts where any new window does (the launcher's directory
+/// isn't sent); `+new-window` sends its own `--working-directory`.
 ///
 /// The pipe can run commands (`+new-window -e ...`), so only the current
 /// user may open it: the DACL allows only the user's SID and denies network
@@ -63,21 +66,41 @@ internal static partial class Instance
     /// </summary>
     public static bool ForwardOrClaim(string[] args)
     {
-        var klass = ClassArg(args);
-        _name = PipeName(klass);
-        bool joinable = args.All(a => a.StartsWith("--class=", StringComparison.Ordinal));
+        // Custom configuration: a separate instance that doesn't serve
+        // (like a GApplication launched NON_UNIQUE upstream).
+        if (!args.All(a => a.StartsWith("--class=", StringComparison.Ordinal)))
+        {
+            AppLog.Write("instance: launched with arguments; running on its own");
+            return false;
+        }
 
-        if (joinable && Send(_name, new JsonObject { ["action"] = "new_window" }, connectMs: 300, out _))
-            return true;
+        // An elevated Ghostty neither joins a normal one (the user asked
+        // for an admin window) nor serves (a normal process could then run
+        // commands as admin through it).
+        if (IsElevated())
+        {
+            AppLog.Write("instance: elevated; running on its own");
+            return false;
+        }
 
+        _name = PipeName(ClassArg(args));
+
+        // Claim first: when nothing is running this costs nothing, whereas
+        // a connect attempt waits out its timeout.
         if (TryClaim(_name)) return false;
 
-        // Another launch claimed the name between our attempts: join it.
-        if (joinable && Send(_name, new JsonObject { ["action"] = "new_window" }, connectMs: 2000, out _))
+        if (Send(_name, new JsonObject { ["action"] = "new_window" }, connectMs: 2000, out var error))
             return true;
 
-        AppLog.Write($"instance: not serving {_name} (claimed by another process); running on its own");
+        AppLog.Write($"instance: {_name} is claimed but didn't answer ({error}); running on its own");
+        _name = null;
         return false;
+    }
+
+    static bool IsElevated()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
     static bool TryClaim(string name)
@@ -209,7 +232,6 @@ internal static partial class Instance
             if (GetNamedPipeServerProcessId(pipe.SafePipeHandle.DangerousGetHandle(), out var pid))
                 AllowSetForegroundWindow(pid);
 
-            request["cwd"] ??= Environment.CurrentDirectory;
             var bytes = Encoding.UTF8.GetBytes(request.ToJsonString() + "\n");
             pipe.Write(bytes);
             pipe.Flush();

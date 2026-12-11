@@ -93,10 +93,35 @@ try {
   Check "launch with config arguments runs on its own" $r.Exited False
   Check "running instance unchanged" (Windows $id).Count 3
 
+  # ...and doesn't serve: +new-window can't reach it.
+  $custom = Invoke-Ghostty @("--class=$class-custom", '--font-size=20') -timeoutMs 4000
+  $others += $custom.Pid
+  $r = Invoke-Ghostty @('+new-window', "--class=$class-custom")
+  Check "a launch with config arguments doesn't serve" $r.Code 1
+
+  # The action needn't come first.
+  $before = (Windows $id).Count
+  $r = Invoke-Ghostty @("--class=$class", '+new-window')
+  Check "action after --class: exit code" $r.Code 0
+  Start-Sleep -Seconds 3
+  Check "action after --class: window opened" (Windows $id).Count ($before + 1)
+
   # A CLI action that isn't IPC still works and prints.
   $r = Invoke-Ghostty @('+version')
   Check "+version exit code" $r.Code 0
   Check "+version prints the version" ([bool]($r.Out -match 'Ghostty')) True
+
+  # Typed at an interactive console (no redirection): output reaches the
+  # console through AttachConsole. cmd.exe doesn't wait for a GUI program,
+  # so the output may follow the next prompt; the test only checks it
+  # arrives.
+  $fwd = [IO.Path]::GetFullPath($exe).Replace('\', '/')  # the pipe's `text` reads \t as a tab
+  Run-Steps $id "w=0 action new_tab" "sleep 2500" 'w=0 text cmd.exe /d\n' "sleep 1500"
+  Run-Steps $id ('w=0 text "' + $fwd + '" +version\n') "sleep 3000" ('w=0 text "' + $fwd + '" +new-window --class=ghostty-test-nobody\n') "sleep 3000"
+  $screen = (J $id "w=0 read").text
+  "console screen:"; ($screen -split "`n" | ? { $_.Trim() } | Select -Last 10) | % { "  | $_" }
+  Check "interactive +version prints" ([bool]($screen -match 'build mode')) True
+  Check "interactive +new-window error prints" ([bool]($screen -match 'no running instance')) True
 
   # When the instance is gone (even killed), the next launch takes over.
   Stop-Process -Id $id -Force; Start-Sleep -Milliseconds 800
