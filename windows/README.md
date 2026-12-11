@@ -15,6 +15,11 @@ cd windows/Ghostty
 dotnet build -c Release -p:Platform=x64
 ```
 
+## Configuration
+
+Windows-only options and how the macOS options map are in
+[CONFIG.md](CONFIG.md).
+
 ## Keyboard
 
 The default keys follow upstream's Linux set plus Windows conventions

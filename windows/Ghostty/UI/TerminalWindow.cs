@@ -518,14 +518,20 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
     /// </summary>
     void ApplyBackdrop(bool translucent)
     {
+        // windows-backdrop picks the material; fall back to acrylic, then
+        // to an opaque window, where it isn't available.
+        bool mica = Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported();
+        bool acrylic = Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported();
+        string asked = GhosttyHost.GetString("windows-backdrop") ?? "mica";
         string want = !translucent ? "none"
-            : Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported() ? "mica"
-            : Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported() ? "acrylic"
+            : asked is "mica" or "mica-alt" && mica ? asked
+            : acrylic ? "acrylic"
             : "none";
         if (want == Backdrop) return;
         SystemBackdrop = want switch
         {
             "mica" => new MicaBackdrop(),
+            "mica-alt" => new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt },
             "acrylic" => new DesktopAcrylicBackdrop(),
             _ => null,
         };

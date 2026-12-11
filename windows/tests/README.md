@@ -23,6 +23,7 @@ pwsh windows/tests/actiontest.ps1
 | `confirmtest.ps1` | Close confirmations for splits, tab groups and session end, busy and idle (#34) |
 | `configerrortest.ps1` | The configuration errors window at startup and on reload; Reload and Ignore; none for a clean config (#35) |
 | `exitbartest.ps1` | The child-exited bar for fast non-zero, normal and slow non-zero exits; a key closes the pane (#36) |
+| `backdroptest.ps1` | `windows-backdrop`: default, each material, opaque windows, docs, a bad value (#41) |
 | `clipboardtest.ps1` | Unsafe-paste dialog, `copy-on-select = primary` with `paste_from_selection`, `copy_to_clipboard`, OSC 52 write and read (saves and restores the clipboard) (#27) |
 | `instancetest.ps1` | Single instance and IPC: a plain second launch, `+new-window` and `+new-tab` reach the running instance; config arguments run a separate one; the pipe's DACL (#31) |
 | `keybindtest.ps1` | Windows default keys: Ctrl+C copies only with a selection, Ctrl+V and Shift+Insert paste, Alt+Shift+arrows resize, `+list-keybinds --default` lists them (#40) |

@@ -3908,6 +3908,32 @@ else
 /// Available since: 1.1.0
 @"gtk-custom-css": RepeatablePath = .{},
 
+// Windows options. Kept in one block to keep upstream merges simple.
+
+/// The material behind a translucent window on Windows: what shows through
+/// when `background-opacity` is below 1. It has no effect on an opaque
+/// window.
+///
+/// Valid values:
+///
+///   * `mica` - A subtle tint taken from the desktop wallpaper (Windows 11).
+///
+///   * `mica-alt` - A stronger wallpaper tint (Windows 11).
+///
+///   * `acrylic` - A blur of whatever is behind the window. This is the
+///     Windows counterpart of `background-blur`, which has no effect on
+///     Windows.
+///
+/// If the material isn't available (Mica needs Windows 11, and none is
+/// available over some remote sessions or with transparency effects
+/// turned off), Ghostty falls back to `acrylic`, then to an opaque window.
+/// High contrast always gives an opaque window.
+///
+/// The default is `mica`.
+///
+/// Available since: 1.4.1 (Windows port)
+@"windows-backdrop": WindowsBackdrop = .mica,
+
 /// If `true` (default), applications running in the terminal can show desktop
 /// notifications using certain escape sequences such as OSC 9 or OSC 777.
 @"desktop-notifications": bool = true,
@@ -9423,6 +9449,13 @@ pub const GtkToolbarStyle = enum {
 };
 
 /// See gtk-titlebar-style
+/// See windows-backdrop
+pub const WindowsBackdrop = enum {
+    mica,
+    @"mica-alt",
+    acrylic,
+};
+
 pub const GtkTitlebarStyle = enum(c_int) {
     native,
     tabs,
