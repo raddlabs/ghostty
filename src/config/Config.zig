@@ -6754,6 +6754,25 @@ pub const Keybinds = struct {
                 .paste_from_clipboard,
                 .{ .performable = true },
             );
+
+            // Windows Terminal and the console: ctrl+c copies when there
+            // is a selection (otherwise the key goes to the program, where
+            // it interrupts), and ctrl+v pastes. Added last so menus show
+            // them. Unbind with `keybind = ctrl+v=unbind` to send ctrl+v
+            // (nano, vim's block select).
+            if (comptime builtin.target.os.tag == .windows) {
+                try self.set.putFlags(
+                    alloc,
+                    .{ .key = .{ .unicode = 'c' }, .mods = .{ .ctrl = true } },
+                    .{ .copy_to_clipboard = .mixed },
+                    .{ .performable = true },
+                );
+                try self.set.put(
+                    alloc,
+                    .{ .key = .{ .unicode = 'v' }, .mods = .{ .ctrl = true } },
+                    .paste_from_clipboard,
+                );
+            }
         }
 
         // Increase font size mapping for keyboards with dedicated plus keys (like german)
@@ -6991,6 +7010,25 @@ pub const Keybinds = struct {
                 .{ .performable = true },
             );
 
+            // Windows reserves many Win+Ctrl/Shift+arrow combinations
+            // (virtual desktops, moving windows between monitors), so also
+            // offer alt+shift+arrows, as Windows Terminal does.
+            if (comptime builtin.target.os.tag == .windows) {
+                inline for (.{
+                    .{ inputpkg.Key.arrow_up, inputpkg.SplitResizeDirection.up },
+                    .{ inputpkg.Key.arrow_down, inputpkg.SplitResizeDirection.down },
+                    .{ inputpkg.Key.arrow_left, inputpkg.SplitResizeDirection.left },
+                    .{ inputpkg.Key.arrow_right, inputpkg.SplitResizeDirection.right },
+                }) |pair| {
+                    try self.set.putFlags(
+                        alloc,
+                        .{ .key = .{ .physical = pair[0] }, .mods = .{ .alt = true, .shift = true } },
+                        .{ .resize_split = .{ pair[1], 10 } },
+                        .{ .performable = true },
+                    );
+                }
+            }
+
             // Viewport scrolling
             try self.set.put(
                 alloc,
@@ -7067,12 +7105,16 @@ pub const Keybinds = struct {
                 .{ .select_all = {} },
             );
 
-            // Selection clipboard paste
-            try self.set.put(
-                alloc,
-                .{ .key = .{ .physical = .insert }, .mods = .{ .shift = true } },
-                .{ .paste_from_selection = {} },
-            );
+            // Selection clipboard paste. Not on Windows: there shift+insert
+            // pastes the clipboard (set above), as in every Windows console,
+            // and the selection buffer is empty unless copy-on-select is on.
+            if (comptime builtin.target.os.tag != .windows) {
+                try self.set.put(
+                    alloc,
+                    .{ .key = .{ .physical = .insert }, .mods = .{ .shift = true } },
+                    .{ .paste_from_selection = {} },
+                );
+            }
         }
         {
             // On macOS we default to super but everywhere else

@@ -15,6 +15,12 @@ cd windows/Ghostty
 dotnet build -c Release -p:Platform=x64
 ```
 
+## Keyboard
+
+The default keys follow upstream's Linux set plus Windows conventions
+(Ctrl+C copies a selection, Ctrl+V pastes). See
+[KEYBINDINGS.md](KEYBINDINGS.md).
+
 ## Graphics requirements
 
 Ghostty renders with **OpenGL 4.3 core**. Each pane makes its own context

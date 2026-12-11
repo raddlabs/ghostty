@@ -25,6 +25,7 @@ pwsh windows/tests/actiontest.ps1
 | `exitbartest.ps1` | The child-exited bar for fast non-zero, normal and slow non-zero exits; a key closes the pane (#36) |
 | `clipboardtest.ps1` | Unsafe-paste dialog, `copy-on-select = primary` with `paste_from_selection`, `copy_to_clipboard`, OSC 52 write and read (saves and restores the clipboard) (#27) |
 | `instancetest.ps1` | Single instance and IPC: a plain second launch, `+new-window` and `+new-tab` reach the running instance; config arguments run a separate one; the pipe's DACL (#31) |
+| `keybindtest.ps1` | Windows default keys: Ctrl+C copies only with a selection, Ctrl+V and Shift+Insert paste, Alt+Shift+arrows resize, `+list-keybinds --default` lists them (#40) |
 | `linktest.ps1` | Ctrl+click on OSC 8 links: `.bat` and UNC are blocked (the `.bat` doesn't run), other schemes ask (#37) |
 | `quotetest.ps1` | A program under a path with spaces runs from `command` and from `+new-window -e`, with spaced arguments intact (#82) |
 | `tabmovetest.ps1` | `move_tab_to_new_window`: splits, scrollback and live shells move, and the shells survive closing the original window (#28) |
