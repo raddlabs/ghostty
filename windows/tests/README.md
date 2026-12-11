@@ -21,6 +21,7 @@ pwsh windows/tests/actiontest.ps1
 | `hittesttest.ps1` | Title bar regions: the menu, tabs and + button pass clicks through, and the empty strip stays draggable with 1 and with 12 tabs (#28) |
 | `pwshtest.ps1` | PowerShell shell integration: prompt marks, directory, title, exit codes, `jump_to_prompt`, new tab directory (#39) |
 | `confirmtest.ps1` | Close confirmations for splits, tab groups and session end, busy and idle (#34) |
+| `configerrortest.ps1` | The configuration errors window at startup and on reload; Reload and Ignore; none for a clean config (#35) |
 | `tabmovetest.ps1` | `move_tab_to_new_window`: splits, scrollback and live shells move, and the shells survive closing the original window (#28) |
 
 `launch.ps1` starts the Debug build and prints its PID. `gt.ps1 <pid> <command>...` sends pipe commands; a `sleep <ms>` argument waits instead of sending. Prefix a command with `w=N ` to target window N (in creation order) instead of the focused one. In `text`, write `

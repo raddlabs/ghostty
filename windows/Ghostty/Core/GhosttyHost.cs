@@ -116,7 +116,11 @@ internal static unsafe class GhosttyHost
         _loaded = LoadConfig();
         G.AppUpdateConfig(App, _loaded);
         if (previous != 0) G.ConfigFree(previous);
+        Reloaded?.Invoke();
     }
+
+    /// <summary>Raised after every reload (ConfigDiagnostics is current).</summary>
+    public static event Action? Reloaded;
 
     /// <summary>The config most recently loaded from disk (owned).</summary>
     static nint _loaded;

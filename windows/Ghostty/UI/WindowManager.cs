@@ -38,6 +38,27 @@ internal sealed partial class WindowManager : IAppActions
 
     public static void SetFocused(TerminalWindow w) => _focused = w;
 
+    static bool _errorsShowing;
+
+    /// <summary>
+    /// Show the configuration errors window if the loaded config has any
+    /// (at startup and after each reload, as on macOS). Reload reloads and
+    /// shows it again if errors remain; Ignore dismisses it.
+    /// </summary>
+    public static async void ShowConfigErrors()
+    {
+        if (_errorsShowing) return;
+        var errors = GhosttyHost.ConfigDiagnostics;
+        var root = Focused?.Content?.XamlRoot;
+        if (errors.Count == 0 || root is null) return;
+        _errorsShowing = true;
+        bool reload;
+        try { reload = await Dialogs.ConfigErrorsAsync(root, errors); }
+        finally { _errorsShowing = false; }
+        // Reloading raises Reloaded, which shows the window again if needed.
+        if (reload) GhosttyHost.ReloadConfig();
+    }
+
     public static void Closed(TerminalWindow w)
     {
         Windows.Remove(w);

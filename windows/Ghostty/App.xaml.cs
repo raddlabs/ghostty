@@ -30,7 +30,11 @@ public partial class App : Application
             return;
         }
 
-        WindowManager.NewWindow();
+        var first = WindowManager.NewWindow();
+        GhosttyHost.Reloaded += WindowManager.ShowConfigErrors;
+        // Once the window has a XamlRoot to host the dialog.
+        if (first.Content is FrameworkElement root)
+            root.Loaded += (_, _) => WindowManager.ShowConfigErrors();
         TestPipe.StartIfEnabled();
     }
 }

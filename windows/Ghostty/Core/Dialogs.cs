@@ -71,6 +71,46 @@ internal static class Dialogs
         return await ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
+    /// <summary>
+    /// The configuration errors window (ConfigurationErrorsView.swift): the
+    /// Mac's text, the errors in a scrollable selectable list, and
+    /// "Reload Configuration" / "Ignore". Returns true for Reload.
+    /// </summary>
+    public static async Task<bool> ConfigErrorsAsync(XamlRoot? root, IReadOnlyList<string> errors)
+    {
+        if (root is null || errors.Count == 0) return false;
+        var verb = errors.Count == 1 ? "error was" : "errors were";
+        var body = new StackPanel { Spacing = 12, MaxWidth = 560 };
+        body.Children.Add(new TextBlock
+        {
+            Text = $"{errors.Count} {verb} found while loading the configuration. " +
+                   "Please review the errors below and reload your configuration or ignore the erroneous lines.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        body.Children.Add(new ScrollViewer
+        {
+            MaxHeight = 280,
+            Content = new TextBlock
+            {
+                Text = string.Join("\n", errors),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas"),
+                FontSize = 12,
+            },
+        });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Title = "Configuration Errors",
+            Content = body,
+            PrimaryButtonText = "Reload Configuration",
+            CloseButtonText = "Ignore",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        return await ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
+
     public static async Task InfoAsync(XamlRoot? root, string title, string message)
     {
         if (root is null) return;
