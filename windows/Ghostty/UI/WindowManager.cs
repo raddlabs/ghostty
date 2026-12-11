@@ -75,6 +75,13 @@ internal sealed partial class WindowManager : IAppActions
         foreach (var w in Windows.ToList()) w.CloseWithoutConfirm();
     }
 
+    /// <summary>Quit without asking (the session is ending).</summary>
+    public static void QuitWithoutConfirm()
+    {
+        _quitting = true;
+        foreach (var w in Windows.ToList()) w.CloseWithoutConfirm();
+    }
+
     /// <summary>Close every window, with one confirmation like macOS.</summary>
     public static async Task CloseAllAsync()
     {

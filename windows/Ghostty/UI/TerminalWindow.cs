@@ -132,6 +132,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
         GhosttyHost.ConfigChanged += ApplyTheme;
         _uiSettings.ColorValuesChanged += OnColorValuesChanged;
+        SessionEnd.Attach(this);
         ApplyTheme();
         ApplyInitialSize();
     }
@@ -799,12 +800,31 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     // ---- Surface actions ---------------------------------------------------------
 
-    public void SurfaceClosed(TerminalControl terminal, bool processAlive)
+    public async void SurfaceClosed(TerminalControl terminal, bool processAlive)
     {
+        // close_surface (a split, or the tab's only pane): libghostty says
+        // whether a process is still running (honouring
+        // confirm-close-surface), so ask first as the Mac does.
+        if (processAlive &&
+            !await Dialogs.ConfirmAsync(Content.XamlRoot, "Close Terminal?",
+                "The terminal still has a running process. If you close the terminal the process will be killed.",
+                "Close"))
+            return;
         var tab = TabOf(terminal);
         if (tab is null) return;
         if (!SplitTree.Remove(tab, terminal)) RemoveTab(tab);
         else UpdateTitle();
+    }
+
+    /// <summary>close_tab:other and close_tab:right, with one confirmation
+    /// (the Mac's wording) when any of those tabs has a running process.</summary>
+    async void CloseTabs(List<TerminalTab> tabs, string title, string message)
+    {
+        if (tabs.Count == 0) return;
+        if (tabs.Any(t => t.Terminals.Any(x => x.NeedsConfirmQuit)) &&
+            !await Dialogs.ConfirmAsync(Content.XamlRoot, title, message, "Close"))
+            return;
+        foreach (var t in tabs) RemoveTab(t);
     }
 
     public bool HandleSurfaceAction(TerminalControl terminal, GhosttyActionValue a)
@@ -824,10 +844,12 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
                     switch ((CloseTabMode)a.I0)
                     {
                         case CloseTabMode.Other:
-                            foreach (var t in _tabs.Where(x => x != tab).ToList()) RemoveTab(t);
+                            CloseTabs(_tabs.Where(x => x != tab).ToList(), "Close Other Tabs?",
+                                "At least one other tab still has a running process. If you close the tab the process will be killed.");
                             break;
                         case CloseTabMode.Right:
-                            foreach (var t in _tabs.Skip(_tabs.IndexOf(tab) + 1).ToList()) RemoveTab(t);
+                            CloseTabs(_tabs.Skip(_tabs.IndexOf(tab) + 1).ToList(), "Close Tabs on the Right?",
+                                "At least one tab to the right still has a running process. If you close the tab the process will be killed.");
                             break;
                         default:
                             _ = CloseTabAsync(tab);
