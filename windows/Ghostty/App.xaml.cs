@@ -36,5 +36,6 @@ public partial class App : Application
         if (first.Content is FrameworkElement root)
             root.Loaded += (_, _) => WindowManager.ShowConfigErrors();
         TestPipe.StartIfEnabled();
+        Instance.Serve(DispatcherQueue.GetForCurrentThread(), WindowManager.HandleRequest);
     }
 }

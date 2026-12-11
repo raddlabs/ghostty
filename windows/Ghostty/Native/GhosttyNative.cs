@@ -353,6 +353,16 @@ internal static unsafe partial class G
     [LibraryImport(Lib, EntryPoint = "ghostty_init")]
     public static partial int Init(nuint argc, byte** argv);
 
+    /// <summary>Runs the CLI action on the command line (`+version`,
+    /// `+new-window`, ...) and exits the process; returns if there is
+    /// none.</summary>
+    [LibraryImport(Lib, EntryPoint = "ghostty_cli_try_action")]
+    public static partial void CliTryAction();
+
+    /// <summary>bool cb(action, class, NULL-terminated args, surface id).</summary>
+    [LibraryImport(Lib, EntryPoint = "ghostty_cli_set_ipc_cb")]
+    public static partial void CliSetIpcCb(delegate* unmanaged<int, byte*, byte**, ulong, byte> cb);
+
     [LibraryImport(Lib, EntryPoint = "ghostty_surface_userdata")]
     public static partial nint SurfaceUserdata(nint surface);
 

@@ -17,6 +17,26 @@ public static class Program
     [STAThread]
     static void Main()
     {
+        var args = Environment.GetCommandLineArgs()[1..];
+
+        // CLI actions (`Ghostty.exe +version`, `+new-window`) run and exit
+        // without starting the UI. libghostty needs the deeper stack here
+        // too.
+        if (args.Length > 0 && args[0].StartsWith('+'))
+        {
+            var cli = new Thread(Core.Instance.RunCli, UiStackSize) { Name = "Ghostty CLI" };
+            cli.Start();
+            cli.Join();
+            return;
+        }
+
+        // A second plain launch opens a window in the running instance.
+        if (Core.Instance.ForwardOrClaim(args))
+        {
+            Core.AppLog.Write("exit: forwarded to the running instance");
+            return;
+        }
+
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var ui = new Thread(() =>
         {

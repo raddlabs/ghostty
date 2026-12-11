@@ -38,6 +38,70 @@ internal sealed partial class WindowManager : IAppActions
 
     public static void SetFocused(TerminalWindow w) => _focused = w;
 
+    /// <summary>
+    /// A request from another process (Core.Instance): a plain second
+    /// launch, `+new-window` or `+new-tab`. Arguments are the overrides
+    /// upstream accepts for a new window: `-e` (the rest of the line is the
+    /// command), `--command=`, `--working-directory=` and `--title=`.
+    /// Returns null on success, or why it failed.
+    /// </summary>
+    public static string? HandleRequest(System.Text.Json.Nodes.JsonObject request)
+    {
+        var action = (string?)request["action"];
+        var args = request["args"]?.AsArray().Select(a => (string?)a ?? "").ToList() ?? [];
+        string? command = null, workingDirectory = null, title = null;
+        for (int i = 0; i < args.Count; i++)
+        {
+            var a = args[i];
+            if (a == "-e")
+            {
+                // Windows commands are one string; libghostty splits it.
+                command = string.Join(' ', args.Skip(i + 1));
+                break;
+            }
+            if (a.StartsWith("--command=", StringComparison.Ordinal)) command = a["--command=".Length..];
+            else if (a.StartsWith("--working-directory=", StringComparison.Ordinal))
+            {
+                var wd = a["--working-directory=".Length..].Trim();
+                workingDirectory = wd switch
+                {
+                    "home" => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    "inherit" => null,
+                    _ => wd,
+                };
+            }
+            else if (a.StartsWith("--title=", StringComparison.Ordinal)) title = a["--title=".Length..];
+            else GhosttyHost.Log($"ipc: ignoring argument {a}");
+        }
+        if (command == "") return "-e needs a command";
+
+        GhosttyHost.Log($"ipc: {action} ({args.Count} arguments)");
+        TerminalWindow window;
+        switch (action)
+        {
+            case "new_window":
+                window = NewWindow(0, command, workingDirectory);
+                break;
+            case "new_tab":
+                window = Focused ?? NewEmptyWindow();
+                var inherit = window.FocusedTerminal?.Surface ?? 0;
+                window.NewTab(inherit, command, workingDirectory);
+                window.Activate();
+                break;
+            case "toggle_quick_terminal":
+                return "the quick terminal isn't available on Windows yet";
+            default:
+                return $"unknown request: {action}";
+        }
+        if (title is not null && window.ActiveTab is { } tab)
+        {
+            tab.TitleOverride = title;
+            window.UpdateTitle();
+        }
+        BringToFront(window);
+        return null;
+    }
+
     static bool _errorsShowing;
 
     /// <summary>

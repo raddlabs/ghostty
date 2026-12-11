@@ -150,6 +150,11 @@ internal static class TestPipe
                 if (terminal is null) return Error("no terminal");
                 terminal.SetRendererHealthy(arg != "unhealthy");
                 return Ok(new { healthy = terminal.RendererHealthy });
+            case "instance":
+            {
+                var (name, sddl) = Instance.Describe();
+                return Ok(new { name, sddl });
+            }
             case "session":
                 return Ok(new { blocked = UI.SessionEnd.Blocked });
             case "regions":

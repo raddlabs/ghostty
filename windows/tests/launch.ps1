@@ -1,4 +1,4 @@
-param([string]$Config = "Debug", [string[]]$AppArgs = @())
+param([string]$Config = "Debug", [string[]]$AppArgs = @(), [string]$Class = "")
 # Launch Ghostty with the test pipe enabled; print its PID once the window is up.
 $exe = Join-Path $PSScriptRoot "..\Ghostty\bin\x64\$Config\net10.0-windows10.0.26100.0\win-x64\Ghostty.exe"
 
@@ -13,8 +13,13 @@ foreach ($v in $scrub) {
   [Environment]::SetEnvironmentVariable($v, $null, 'Process')
 }
 [Environment]::SetEnvironmentVariable('GHOSTTY_TEST_PIPE', '1', 'Process')
+# A unique instance class, so a test never joins the user's running Ghostty
+# (or another test's): a launch with no other arguments would otherwise open
+# its window there and exit.
+if (-not $Class) { $Class = "ghostty-test-$([guid]::NewGuid().ToString('N').Substring(0, 12))" }
+$AppArgs = @("--class=$Class") + $AppArgs
 try {
-  $p = if ($AppArgs.Count) { Start-Process $exe -ArgumentList $AppArgs -PassThru } else { Start-Process $exe -PassThru }
+  $p = Start-Process $exe -ArgumentList $AppArgs -PassThru
 } finally {
   foreach ($v in $scrub) { [Environment]::SetEnvironmentVariable($v, $saved[$v], 'Process') }
   [Environment]::SetEnvironmentVariable('GHOSTTY_TEST_PIPE', $null, 'Process')

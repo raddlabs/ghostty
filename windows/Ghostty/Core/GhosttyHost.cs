@@ -27,11 +27,10 @@ internal static unsafe class GhosttyHost
     /// <summary>Delegates for app-level actions, set by the window layer.</summary>
     public static IAppActions Actions { get; set; } = null!;
 
-    public static void Initialize(DispatcherQueue dispatcher)
+    /// <summary>ghostty_init with our command line and resources. Used
+    /// by the app and by CLI actions (`Ghostty.exe +version`).</summary>
+    public static void InitLibrary()
     {
-        Dispatcher = dispatcher;
-        NativeLayout.Verify();
-
         // Point libghostty at our resources (share\ghostty next to the exe)
         // so shell integration and themes are found. libghostty climbs from
         // the exe path too, but setting this is explicit and cheaper.
@@ -60,6 +59,13 @@ internal static unsafe class GhosttyHost
             // libghostty keeps its own copy of the command line.
             foreach (var p in ptrs) Utf8.Free(p);
         }
+    }
+
+    public static void Initialize(DispatcherQueue dispatcher)
+    {
+        Dispatcher = dispatcher;
+        NativeLayout.Verify();
+        InitLibrary();
 
         // Ownership: _loaded is the config handed to libghostty (kept alive
         // until the next reload). Config is our own clone for queries,

@@ -363,7 +363,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     // ---- Title -------------------------------------------------------------------
 
-    void UpdateTitle()
+    internal void UpdateTitle()
     {
         foreach (var t in _tabs)
         {

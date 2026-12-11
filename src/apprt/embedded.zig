@@ -365,17 +365,55 @@ pub const App = struct {
     /// some other process that is not Ghostty) there is no full-featured apprt App
     /// to use.
     pub fn performIpc(
-        _: Allocator,
-        _: apprt.ipc.Target,
+        alloc: Allocator,
+        target: apprt.ipc.Target,
         comptime action: apprt.ipc.Action.Key,
-        _: apprt.ipc.Action.Value(action),
+        value: apprt.ipc.Action.Value(action),
     ) (Allocator.Error || apprt.ipc.Errors)!bool {
-        switch (action) {
-            .new_window => return false,
-            .new_tab => return false,
-            .toggle_quick_terminal => return false,
-        }
+        // The host does the IPC: it owns the transport to its running
+        // instance (a named pipe on Windows). Without a callback the
+        // platform doesn't support it.
+        const cb = ipc_cb orelse return false;
+
+        const class: ?[*:0]const u8 = switch (target) {
+            .class => |class| class.ptr,
+            .detect => null,
+        };
+
+        const arguments: ?[]const [:0]const u8, const surface_id: u64 = switch (action) {
+            .new_window => .{ value.arguments, 0 },
+            .new_tab => .{ value.arguments, value.surface_id },
+            .toggle_quick_terminal => .{ null, 0 },
+        };
+
+        // A null-terminated list, or null for no arguments.
+        const list: ?[*:null]const ?[*:0]const u8 = if (arguments) |args| list: {
+            const list = try alloc.allocSentinel(?[*:0]const u8, args.len, null);
+            for (args, list) |arg, *slot| slot.* = arg.ptr;
+            break :list list.ptr;
+        } else null;
+        defer if (list) |l| alloc.free(std.mem.span(l));
+
+        // The host reports why it failed (it writes to stderr).
+        if (!cb(action, class, list, surface_id)) return error.IPCFailed;
+        return true;
     }
+
+    /// Sends a CLI IPC action (`+new-window`, `+new-tab`,
+    /// `+toggle-quick-terminal`) to a running instance: the action, the
+    /// instance class (null to detect), a null-terminated list of
+    /// arguments (or null) and, for new_tab, the target surface ID (0 for
+    /// the focused one). Returns true if it was performed.
+    pub const IpcCallback = *const fn (
+        apprt.ipc.Action.Key,
+        ?[*:0]const u8,
+        ?[*:null]const ?[*:0]const u8,
+        u64,
+    ) callconv(.c) bool;
+
+    /// Set by the host with ghostty_cli_set_ipc_cb before
+    /// ghostty_cli_try_action.
+    pub var ipc_cb: ?IpcCallback = null;
 };
 
 /// Platform-specific configuration for libghostty.

@@ -136,6 +136,12 @@ pub export fn ghostty_init(argc: usize, argv: [*][*:0]u8) c_int {
     return 0;
 }
 
+/// Sets the callback CLI actions use to reach a running instance
+/// (`+new-window`, `+new-tab`). Call it before ghostty_cli_try_action.
+pub export fn ghostty_cli_set_ipc_cb(cb: ?apprt.embedded.App.IpcCallback) void {
+    apprt.embedded.App.ipc_cb = cb;
+}
+
 /// Runs an action if it is specified. If there is no action this returns
 /// false. If there is an action then this doesn't return.
 pub export fn ghostty_cli_try_action() void {

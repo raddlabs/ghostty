@@ -1205,6 +1205,16 @@ typedef enum {
 
 GHOSTTY_API int ghostty_init(uintptr_t, char* GHOSTTY_NULLABLE* GHOSTTY_NONNULL);
 GHOSTTY_API void ghostty_cli_try_action(void);
+// Sends a CLI IPC action (+new-window, +new-tab) to a running instance:
+// the action, the instance class (NULL to detect), a NULL-terminated list
+// of arguments (or NULL) and, for new-tab, the target surface ID (0 for
+// the focused one). Returns true if it was performed; on failure the host
+// reports why (on stderr). Set it before ghostty_cli_try_action.
+typedef bool (*ghostty_cli_ipc_cb)(ghostty_ipc_action_tag_e,
+                                   const char* GHOSTTY_NULLABLE,
+                                   const char* GHOSTTY_NULLABLE const* GHOSTTY_NULLABLE,
+                                   uint64_t);
+GHOSTTY_API void ghostty_cli_set_ipc_cb(ghostty_cli_ipc_cb GHOSTTY_NULLABLE);
 GHOSTTY_API ghostty_info_s ghostty_info(void);
 GHOSTTY_API const char* ghostty_translate(const char*);
 GHOSTTY_API void ghostty_string_free(ghostty_string_s);
