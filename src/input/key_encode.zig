@@ -132,16 +132,24 @@ fn win32(
     const vk = event.win32.vk;
     const scan = sc & 0xFF;
 
-    if (event.win32.char != 0 or event.utf8.len == 0 or event.action == .release) {
+    // Uc is what Windows produced, 0 if nothing: the utf8 text may be
+    // something the apprt derived itself (the layout's letter for
+    // ctrl+alt+a), which Windows never sent. The one exception is text
+    // that needs a surrogate pair, which can't fit in `char`.
+    const view = std.unicode.Utf8View.init(event.utf8) catch null;
+    const surrogates = surrogates: {
+        if (event.action == .release or event.win32.char != 0) break :surrogates false;
+        var check = (view orelse break :surrogates false).iterator();
+        while (check.nextCodepoint()) |cp| if (cp >= 0x10000) break :surrogates true;
+        break :surrogates false;
+    };
+    if (!surrogates) {
         try writer.print("\x1b[{};{};{};{};{};1_", .{ vk, scan, event.win32.char, kd, cs });
         return;
     }
 
-    // Text without a single UTF-16 unit from Windows: send each unit.
-    var it = (std.unicode.Utf8View.init(event.utf8) catch {
-        try writer.print("\x1b[{};{};0;{};{};1_", .{ vk, scan, kd, cs });
-        return;
-    }).iterator();
+    // One record per UTF-16 unit.
+    var it = view.?.iterator();
     while (it.nextCodepoint()) |cp| {
         var units: [2]u16 = undefined;
         const n: usize = if (cp < 0x10000) one: {
@@ -1357,6 +1365,19 @@ test "win32: extended key, right ctrl, lone modifier" {
         .win32 = .{ .vk = 0x10, .scancode = 0x2a },
     }, .{ .win32_input = true });
     try testing.expectEqualStrings("\x1b[16;42;0;1;16;1_", writer.buffered());
+}
+
+test "win32: text Windows didn't produce isn't sent as Uc" {
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    // ctrl+alt+a: no WM_CHAR, but the apprt gives the layout's letter.
+    try encode(&writer, .{
+        .key = .key_a,
+        .mods = .{ .ctrl = true, .alt = true },
+        .utf8 = "a",
+        .win32 = .{ .vk = 0x41, .scancode = 0x1e },
+    }, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[65;30;0;1;10;1_", writer.buffered());
 }
 
 test "win32: surrogate pair is two records" {

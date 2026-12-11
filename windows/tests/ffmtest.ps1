@@ -10,8 +10,10 @@ foreach ($ffm in 'true', 'false') {
     "ffm=$ffm focused before=$before after move over pane 1=$(Foc $id)"
   } finally { Stop-Process -Id $id -Force }
 }
-# Middle click: default middle-click-action pastes the selection.
-$id = & "$S\launch.ps1"
+# Middle click with middle-click-action = primary-paste pastes the selection.
+# (The Windows default pastes the clipboard; clipboardtest covers that, with
+# the clipboard saved and restored. Here the user's clipboard stays out of it.)
+$id = & "$S\launch.ps1" -AppArgs @('--middle-click-action=primary-paste', '--copy-on-select=primary')
 try {
   & "$S\gt.ps1" $id "sleep 1500" "text cls; 'alpha beta gamma'\n" "sleep 1500" | Out-Null
   $g = (J $id "state").windows[0].tabs[0].panes[0].grid

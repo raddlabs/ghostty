@@ -2959,6 +2959,11 @@ pub fn keyCallback(
         // move this behavior to the apprt probably.
         if (self.child_exited) {
             write_req.deinit();
+            // Only a real keypress closes it: encoders that report
+            // releases and lone modifiers (kitty with report_events,
+            // win32-input-mode) would otherwise close it on the release
+            // of the key that ended the process, or on a bare Shift.
+            if (event.action == .release or event.key.modifier()) return .ignored;
             self.close();
             return .closed;
         }
@@ -2976,7 +2981,8 @@ pub fn keyCallback(
     // If our event is any keypress that isn't a modifier and we generated
     // some data to send to the pty, then we move the viewport down to the
     // bottom. We also clear the selection for any key other then modifiers.
-    if (!event.key.modifier()) {
+    // Releases don't count as typing, though some encoders report them.
+    if (!event.key.modifier() and event.action != .release) {
         self.renderer_state.mutex.lockUncancelable(global.io());
         defer self.renderer_state.mutex.unlock(global.io());
 

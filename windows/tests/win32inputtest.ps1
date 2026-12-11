@@ -49,4 +49,25 @@ try {
   Check "cmd: typed command and history" ([regex]::Matches($txt, '(?m)^xy\s*$').Count) 2
   Check "cmd: Backspace/Esc then ver" ([bool]($txt -match 'Microsoft Windows \[Version')) True
 } finally { Stop-Process -Id $id -Force -EA 0 }
+
+# Releases and lone modifiers are sent now, but they aren't keypresses: an
+# exited terminal stays open for them, and they don't clear a selection.
+$id = & "$S\launch.ps1" -Config $Config -AppArgs @('--wait-after-command=true', '"--command=cmd.exe /c exit 0"')
+try {
+  & "$S\gt.ps1" $id "sleep 2000" "key Shift" "key A up" "key Enter up" "sleep 1000" | Out-Null
+  Check "exited: lone Shift and releases keep it open" ($null -ne (Get-Process -Id $id -EA 0)) True
+  & "$S\gt.ps1" $id "key A" "sleep 1500" | Out-Null
+  Check "exited: a keypress closes it" ($null -eq (Get-Process -Id $id -EA 0)) True
+} finally { Stop-Process -Id $id -Force -EA 0 }
+
+$id = & "$S\launch.ps1" -Config $Config
+try {
+  & "$S\gt.ps1" $id "sleep 2000" "action select_all" "sleep 300" "key A up" "key Shift" "sleep 500" | Out-Null
+  $sel = (& "$S\gt.ps1" $id "selection" | Select -Last 1 | ConvertFrom-Json)
+  Check "release and Shift keep the selection" ([bool]$sel.text) True
+} finally { Stop-Process -Id $id -Force -EA 0 }
+
+# Ctrl chords Windows gives no character must not type one.
+$r = Received (& $k -Unbind 'ctrl+alt+a' -Keys @('A ctrl alt', 'Number1 ctrl', 'Number2 ctrl shift'))
+Check "Ctrl+Alt+A, Ctrl+1, Ctrl+Shift+2: no text" ($r -join ' | ') 'K U+0000 [.] A Alt+Control | K U+0000 [.] D1 Control | K U+0000 [.] D2 Shift+Control'
 $results
