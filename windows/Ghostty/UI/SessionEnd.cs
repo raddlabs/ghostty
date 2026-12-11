@@ -23,9 +23,13 @@ internal static unsafe partial class SessionEnd
 
     static readonly Dictionary<nint, TerminalWindow> Windows = [];
 
-    /// <summary>Has the last WM_QUERYENDSESSION been refused (block reason
-    /// set and not yet cleared)?</summary>
-    public static bool Blocked { get; private set; }
+    // Block reasons belong to windows: each top-level window gets its own
+    // WM_QUERYENDSESSION, sets its own reason and must clear its own.
+    static readonly HashSet<nint> BlockedWindows = [];
+
+    /// <summary>Is any window refusing the session end (a reason set and
+    /// not yet cleared)?</summary>
+    public static bool Blocked => BlockedWindows.Count > 0;
 
     public static void Attach(TerminalWindow window)
     {
@@ -46,6 +50,7 @@ internal static unsafe partial class SessionEnd
                     Ended(hwnd, wParam != 0);
                     return 0;
                 case WM_NCDESTROY:
+                    Clear(hwnd);
                     Windows.Remove(hwnd);
                     RemoveWindowSubclass(hwnd, &Proc, SubclassId);
                     break;
@@ -69,7 +74,7 @@ internal static unsafe partial class SessionEnd
             return true;
         }
         fixed (char* r = Reason) ShutdownBlockReasonCreate(hwnd, r);
-        Blocked = true;
+        BlockedWindows.Add(hwnd);
         GhosttyHost.Log("session end: blocked, processes still running");
         return false;
     }
@@ -86,9 +91,8 @@ internal static unsafe partial class SessionEnd
 
     static void Clear(nint hwnd)
     {
-        if (!Blocked) return;
+        if (!BlockedWindows.Remove(hwnd)) return;
         ShutdownBlockReasonDestroy(hwnd);
-        Blocked = false;
     }
 
     [LibraryImport("comctl32.dll")]
