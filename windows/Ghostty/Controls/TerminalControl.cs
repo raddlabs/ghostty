@@ -260,7 +260,10 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         var c = GhosttyHost.GetColor("background");
         if (c is { } bg)
         {
-            var color = Windows.UI.Color.FromArgb(255, bg.R, bg.G, bg.B);
+            // Shown until the first frame arrives; with background-opacity
+            // it must be as translucent as the frames are.
+            byte a = (byte)Math.Round(255 * GhosttyHost.BackgroundOpacity);
+            var color = Windows.UI.Color.FromArgb(a, bg.R, bg.G, bg.B);
             Background = new SolidColorBrush(color);
         }
     }

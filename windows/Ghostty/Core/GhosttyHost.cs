@@ -166,6 +166,9 @@ internal static unsafe class GhosttyHost
         return Get(key, &v) ? v : fallback;
     }
 
+    /// <summary>background-opacity clamped to [0, 1].</summary>
+    public static double BackgroundOpacity => Math.Clamp(GetDouble("background-opacity", 1.0), 0.0, 1.0);
+
     public static double GetDouble(string key, double fallback)
     {
         double v = 0;

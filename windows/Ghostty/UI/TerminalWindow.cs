@@ -119,6 +119,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         Closed += OnClosed;
 
         GhosttyHost.ConfigChanged += ApplyTheme;
+        _uiSettings.ColorValuesChanged += OnColorValuesChanged;
         ApplyTheme();
         ApplyInitialSize();
     }
@@ -370,10 +371,73 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         return (outer.Width - client.Width, chromeH + outer.Height - client.Height);
     }
 
+    // AccessibilitySettings can't be activated in an unpackaged desktop app
+    // (CLASS_E_CLASSNOTAVAILABLE), so read high contrast from
+    // SystemParametersInfo and learn of changes from UISettings, which
+    // raises ColorValuesChanged when high contrast is turned on or off.
+    readonly global::Windows.UI.ViewManagement.UISettings _uiSettings = new();
+
+    void OnColorValuesChanged(global::Windows.UI.ViewManagement.UISettings sender, object args) =>
+        DispatcherQueue.TryEnqueue(ApplyTheme);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct HIGHCONTRASTW
+    {
+        public uint cbSize;
+        public uint dwFlags;
+        public nint lpszDefaultScheme;
+    }
+
+    [LibraryImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SystemParametersInfo(uint action, uint param, ref HIGHCONTRASTW value, uint winIni);
+
+    static bool SystemHighContrast()
+    {
+        const uint SPI_GETHIGHCONTRAST = 0x42, HCF_HIGHCONTRASTON = 0x1;
+        var hc = new HIGHCONTRASTW { cbSize = (uint)Marshal.SizeOf<HIGHCONTRASTW>() };
+        return SystemParametersInfo(SPI_GETHIGHCONTRAST, hc.cbSize, ref hc, 0) && (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    }
+
+    /// <summary>The backdrop in use: "none", "mica" or "acrylic".</summary>
+    public string Backdrop { get; private set; } = "none";
+
+    public bool HighContrast => SystemHighContrast();
+
+    /// <summary>
+    /// background-opacity below 1 shows the desktop through the terminal:
+    /// Mica where supported (Windows 11), otherwise desktop acrylic
+    /// (Windows 10), otherwise no backdrop (the window stays opaque, as XAML
+    /// cannot show what is behind it). Frames are premultiplied BGRA, so the
+    /// terminal's own translucent background composes over the backdrop.
+    /// </summary>
+    void ApplyBackdrop(bool translucent)
+    {
+        string want = !translucent ? "none"
+            : Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported() ? "mica"
+            : Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported() ? "acrylic"
+            : "none";
+        if (want == Backdrop) return;
+        SystemBackdrop = want switch
+        {
+            "mica" => new MicaBackdrop(),
+            "acrylic" => new DesktopAcrylicBackdrop(),
+            _ => null,
+        };
+        Backdrop = want;
+    }
+
     void ApplyTheme()
     {
         var bg = GhosttyHost.GetColor("background") ?? new ConfigColor { R = 0x28, G = 0x2c, B = 0x34 };
         var color = global::Windows.UI.Color.FromArgb(255, bg.R, bg.G, bg.B);
+        // High contrast never gets a translucent window.
+        double opacity = HighContrast ? 1.0 : GhosttyHost.BackgroundOpacity;
+        ApplyBackdrop(opacity < 1.0);
+        bool translucent = Backdrop != "none";
+        var surface = translucent
+            ? global::Windows.UI.Color.FromArgb((byte)Math.Round(255 * opacity), bg.R, bg.G, bg.B)
+            : color;
         double luminance = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) / 255;
         bool dark = _themeOverride switch
         {
@@ -393,11 +457,29 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         var fg = dark ? Colors.White : Colors.Black;
         var fgDim = dark ? global::Windows.UI.Color.FromArgb(0x99, 255, 255, 255) : global::Windows.UI.Color.FromArgb(0x99, 0, 0, 0);
 
-        _root.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
-        _root.Background = new SolidColorBrush(color);
+        if (translucent && dark == bgDark)
+            chrome = global::Windows.UI.Color.FromArgb(surface.A, chrome.R, chrome.G, chrome.B);
+
+        if (HighContrast)
+        {
+            // Follow the system's high-contrast colours; XAML controls pick up
+            // the HighContrast theme dictionaries on their own.
+            var ui = new global::Windows.UI.ViewManagement.UISettings();
+            chrome = ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.Window);
+            fg = ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.WindowText);
+            fgDim = fg;
+            color = chrome;
+            surface = chrome;
+            _root.RequestedTheme = ElementTheme.Default;
+        }
+        else
+        {
+            _root.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
+        }
+        _root.Background = translucent ? new SolidColorBrush(Colors.Transparent) : new SolidColorBrush(color);
         _titleBar.Background = new SolidColorBrush(chrome);
         _titleText.Foreground = new SolidColorBrush(fgDim);
-        _content.Background = new SolidColorBrush(color);
+        _content.Background = new SolidColorBrush(translucent ? Colors.Transparent : surface);
 
         // Tab strip blends into the title bar; the selected tab is slightly
         // lighter/darker, like macOS tabs in a transparent title bar.
@@ -412,8 +494,17 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         tb.ButtonInactiveBackgroundColor = Colors.Transparent;
         tb.ButtonForegroundColor = fg;
         tb.ButtonInactiveForegroundColor = fgDim;
+        if (HighContrast)
+        {
+            var ui = new global::Windows.UI.ViewManagement.UISettings();
+            var hl = ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.Highlight);
+            var hlText = ui.UIElementColor(global::Windows.UI.ViewManagement.UIElementType.HighlightText);
+            tint = hl;
+            tb.ButtonHoverForegroundColor = hlText;
+            tb.ButtonPressedForegroundColor = hlText;
+        }
         tb.ButtonHoverBackgroundColor = tint;
-        tb.ButtonHoverForegroundColor = fg;
+        if (!HighContrast) tb.ButtonHoverForegroundColor = fg;
         tb.ButtonPressedBackgroundColor = tint;
 
         UpdateTabBarVisibility();
@@ -468,6 +559,12 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         // Keep space for the caption buttons.
         var right = AppWindow.TitleBar.RightInset / scale;
         if (right > 0) _titleBar.ColumnDefinitions[2].Width = new GridLength(right);
+
+        // The title is centred on the whole bar (as on macOS) but must not run
+        // under the menu button or the caption buttons: inset it by the wider
+        // of the two on both sides so it stays centred and trims instead.
+        double side = Math.Max(_menuButton.ActualWidth + 8, Math.Max(right, 140));
+        _titleText.Margin = new Thickness(side, 0, side, 0);
     }
 
     // ---- Window events -------------------------------------------------------
@@ -527,6 +624,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
     void OnClosed(object sender, WindowEventArgs args)
     {
         GhosttyHost.ConfigChanged -= ApplyTheme;
+        _uiSettings.ColorValuesChanged -= OnColorValuesChanged;
         foreach (var t in _tabs) foreach (var x in t.Terminals.ToList()) x.Destroy();
         _tabs.Clear();
         WindowManager.Closed(this);

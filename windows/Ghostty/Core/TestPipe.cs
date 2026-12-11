@@ -376,6 +376,8 @@ internal static class TestPipe
         floating = w.IsFloating,
         decorated = w.HasDecorations,
         theme = w.ThemeName,
+        backdrop = w.Backdrop,
+        highContrast = w.HighContrast,
         size = new { w.AppWindow.Size.Width, w.AppWindow.Size.Height },
         clientSize = new { w.AppWindow.ClientSize.Width, w.AppWindow.ClientSize.Height },
         minSize = w.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op
