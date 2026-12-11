@@ -12,12 +12,14 @@ namespace Ghostty.UI;
 
 /// <summary>
 /// The command palette: a filterable list of the commands configured with
-/// `command-palette-entry` (Ghostty ships sensible defaults), shown at the
-/// top of the window like the macOS app's palette.
+/// `command-palette-entry` (Ghostty ships sensible defaults) and of every
+/// open terminal to jump to ("Focus: <title>"), shown at the top of the
+/// window like the macOS app's palette.
 /// </summary>
 internal sealed partial class CommandPalette : UserControl
 {
-    sealed record Command(string Title, string Description, string Action, string? Shortcut);
+    sealed record Command(string Title, string Description, string Action, string? Shortcut,
+        Controls.TerminalControl? Target = null, TerminalWindow? TargetWindow = null);
 
     readonly TerminalWindow _window;
     readonly TextBox _query = new()
@@ -113,6 +115,30 @@ internal sealed partial class CommandPalette : UserControl
         palette._query.Focus(FocusState.Programmatic);
     }
 
+    // Test hooks (Core.TestPipe).
+
+    public static object? Describe(TerminalWindow window) =>
+        !Open.TryGetValue(window, out var p) ? null : new
+        {
+            query = p._query.Text,
+            items = (p._list.ItemsSource as List<Command>)?.Select(c => new { c.Title, c.Description, c.Shortcut }).ToArray(),
+            selected = (p._list.SelectedItem as Command)?.Title,
+        };
+
+    public static bool SetQuery(TerminalWindow window, string text)
+    {
+        if (!Open.TryGetValue(window, out var p)) return false;
+        p._query.Text = text;
+        return true;
+    }
+
+    public static bool Submit(TerminalWindow window)
+    {
+        if (!Open.TryGetValue(window, out var p) || p._list.SelectedItem is not Command c) return false;
+        p.Execute(c);
+        return true;
+    }
+
     void Close()
     {
         if (!Open.Remove(_window)) return;
@@ -159,8 +185,32 @@ internal sealed partial class CommandPalette : UserControl
                 }
             }
         }
-        _all = list;
+        list.AddRange(JumpCommands());
+        // Sorted as on macOS: ":" sorts before a space, so "Focus:" entries
+        // come before "Focus Split ...".
+        _all = list
+            .OrderBy(c => c.Title.Replace(':', '	'), StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
         Filter();
+    }
+
+    /// <summary>"Focus: <title>" for every terminal in every window.</summary>
+    static IEnumerable<Command> JumpCommands()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        foreach (var w in WindowManager.All)
+        foreach (var tab in w.Tabs)
+        foreach (var t in tab.Terminals)
+        {
+            var title = !string.IsNullOrEmpty(tab.TitleOverride) ? tab.TitleOverride
+                : !string.IsNullOrEmpty(t.Title) ? t.Title
+                : "Untitled";
+            var pwd = t.Pwd;
+            if (pwd is not null && home.Length > 0 && pwd.StartsWith(home, StringComparison.OrdinalIgnoreCase))
+                pwd = "~" + pwd[home.Length..];
+            var subtitle = pwd is not null && !title.Contains(pwd, StringComparison.OrdinalIgnoreCase) ? pwd : "";
+            yield return new Command($"Focus: {title}", subtitle, "", null, t, w);
+        }
     }
 
     void Filter()
@@ -237,6 +287,16 @@ internal sealed partial class CommandPalette : UserControl
     {
         Close();
         // Run after the palette is gone so the terminal has focus again.
-        DispatcherQueue.TryEnqueue(() => WindowMenu.Run(_window, c.Action));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (c.Target is not null)
+            {
+                // The terminal may have closed while the palette was open.
+                if (c.TargetWindow is { } w && w.Tabs.Any(t => t.Terminals.Contains(c.Target)))
+                    w.Present(c.Target);
+                return;
+            }
+            WindowMenu.Run(_window, c.Action);
+        });
     }
 }

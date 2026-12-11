@@ -19,6 +19,7 @@ pwsh windows/tests/actiontest.ps1
 | `openconfigtest.ps1` | Ctrl+, creates and opens the config file in a throwaway APPDATA (#30, #35) |
 | `menusplittest.ps1` | Splitting and closing from the context menu; the new split gets focus (#38) |
 | `hittesttest.ps1` | Title bar regions: the menu, tabs and + button pass clicks through, and the empty strip stays draggable with 1 and with 12 tabs (#28) |
+| `palettetest.ps1` | Command palette: opens from Ctrl+Shift+P, fuzzy search runs actions, custom entries, "Focus:" jumps across tabs and windows (#33) |
 | `pwshtest.ps1` | PowerShell shell integration: prompt marks, directory, title, exit codes, `jump_to_prompt`, new tab directory (#39) |
 | `confirmtest.ps1` | Close confirmations for splits, tab groups and session end, busy and idle (#34) |
 | `configerrortest.ps1` | The configuration errors window at startup and on reload; Reload and Ignore; none for a clean config (#35) |

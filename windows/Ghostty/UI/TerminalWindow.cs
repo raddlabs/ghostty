@@ -363,6 +363,16 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     // ---- Title -------------------------------------------------------------------
 
+    /// <summary>Show a terminal of this window: select its tab, bring the
+    /// window to the front and focus it.</summary>
+    public void Present(TerminalControl terminal)
+    {
+        var tab = TabOf(terminal);
+        if (tab is not null) Activate(tab);
+        terminal.FocusTerminal();
+        WindowManager.BringToFront(this);
+    }
+
     internal void UpdateTitle()
     {
         foreach (var t in _tabs)
@@ -946,13 +956,8 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
                     return true;
                 }
             case ActionTag.PresentTerminal:
-                {
-                    var tab = TabOf(terminal);
-                    if (tab is not null) Activate(tab);
-                    terminal.FocusTerminal();
-                    WindowManager.BringToFront(this);
-                    return true;
-                }
+                Present(terminal);
+                return true;
             case ActionTag.RingBell:
                 Bell.Ring(this, terminal);
                 return true;

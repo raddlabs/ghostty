@@ -150,6 +150,16 @@ internal static class TestPipe
                 if (terminal is null) return Error("no terminal");
                 terminal.SetRendererHealthy(arg != "unhealthy");
                 return Ok(new { healthy = terminal.RendererHealthy });
+            case "palette":
+            {
+                // palette | palette query <text> | palette enter
+                if (window is null) return Error("no window");
+                if (arg.StartsWith("query ", StringComparison.Ordinal))
+                    return UI.CommandPalette.SetQuery(window, arg[6..]) ? Ok(new { }) : Error("palette not open");
+                if (arg == "enter")
+                    return UI.CommandPalette.Submit(window) ? Ok(new { }) : Error("palette not open or empty");
+                return Ok(new { palette = UI.CommandPalette.Describe(window) });
+            }
             case "instance":
             {
                 var (name, sddl) = Instance.Describe();
