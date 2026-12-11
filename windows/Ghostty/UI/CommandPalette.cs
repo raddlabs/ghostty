@@ -175,7 +175,7 @@ internal sealed partial class CommandPalette : UserControl
                     var action = Utf8.FromPtr(c.Action) ?? "";
                     var actionKey = Utf8.FromPtr(c.ActionKey) ?? "";
                     // Things the Windows port can't do yet aren't offered.
-                    if (actionKey is "toggle_quick_terminal" or "inspector" or "toggle_secure_input" or "check_for_updates")
+                    if (!WindowMenu.Available(actionKey))
                         continue;
                     list.Add(new Command(
                         Utf8.FromPtr(c.Title) ?? action,

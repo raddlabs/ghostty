@@ -147,7 +147,13 @@ internal static partial class WindowMenu
                     continue;
                 }
                 var mi = new MenuFlyoutItem { Text = item.Title };
-                if (item.Action is { } action)
+                if (item.Action is { } unavailable && !Available(unavailable))
+                {
+                    // Shown, so the menu matches the Mac's, but disabled.
+                    mi.IsEnabled = false;
+                    ToolTipService.SetToolTip(mi, "Not available on Windows yet");
+                }
+                else if (item.Action is { } action)
                 {
                     var shortcut = ShortcutText(action);
                     if (shortcut is not null) mi.KeyboardAcceleratorTextOverride = shortcut;
@@ -162,6 +168,26 @@ internal static partial class WindowMenu
             flyout.Items.Add(sub);
         }
     }
+
+    /// <summary>Actions for features the Windows port doesn't have yet
+    /// (or dropped): their menu items are disabled and the command palette
+    /// leaves them out.</summary>
+    public static bool Available(string action) =>
+        !(action.StartsWith("check_for_updates", StringComparison.Ordinal)
+          || action.StartsWith("toggle_quick_terminal", StringComparison.Ordinal)
+          || action.StartsWith("inspector", StringComparison.Ordinal)
+          || action.StartsWith("toggle_secure_input", StringComparison.Ordinal));
+
+    /// <summary>The menu as data (for tests): each item's menu, title,
+    /// shortcut text and whether it's enabled.</summary>
+    public static object Describe() =>
+        Menus.SelectMany(m => m.Items.Where(i => i != Sep).Select(i => new
+        {
+            menu = m.Menu,
+            title = i.Title,
+            shortcut = i.Action is { } a ? ShortcutText(a) : null,
+            enabled = i.Action is not { } b || Available(b),
+        })).ToArray();
 
     /// <summary>Run a binding action on the window's focused terminal.</summary>
     public static void Run(TerminalWindow window, string action)
