@@ -240,6 +240,10 @@ internal struct InputKey
     public nint Text;
     public uint UnshiftedCodepoint;
     public byte Composing;
+    /// <summary>For win32-input-mode: the virtual-key code and the UTF-16
+    /// unit Windows produced (WM_CHAR, modifiers applied).</summary>
+    public ushort WindowsVk;
+    public ushort WindowsChar;
 }
 
 [StructLayout(LayoutKind.Sequential)]

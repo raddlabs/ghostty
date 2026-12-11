@@ -413,6 +413,10 @@ typedef struct {
   const char* GHOSTTY_NULLABLE text;
   uint32_t unshifted_codepoint;
   bool composing;
+  // Windows only: the virtual-key code and the UTF-16 unit Windows produced
+  // (WM_CHAR, modifiers applied), for win32-input-mode. 0 if unknown.
+  uint16_t windows_vk;
+  uint16_t windows_char;
 } ghostty_input_key_s;
 
 typedef enum {

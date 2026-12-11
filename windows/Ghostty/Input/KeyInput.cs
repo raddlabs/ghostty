@@ -240,6 +240,11 @@ internal static partial class KeyInput
     {
         if (scanCode == 0) scanCode = MapVirtualKeyExW((uint)vk, 0 /* VK_TO_VSC */, Layout);
 
+        // win32-input-mode wants what Windows itself produced (0x01 for
+        // Ctrl+A, 0x0D for Enter), before the changes below. A surrogate
+        // pair is left to libghostty, which sends one record per unit.
+        ushort windowsChar = text is { Length: 1 } ? text[0] : (ushort)0;
+
         if (text is not null && text.Length > 0 && text[0] < 0x20) text = null;
         if (text == "\x7f") text = null;
 
@@ -275,6 +280,15 @@ internal static partial class KeyInput
             Text = 0, // set by the caller while the UTF-8 buffer is pinned
             UnshiftedCodepoint = UnshiftedCodepoint(vk, scanCode),
             Composing = 0,
+            // Console key events name modifiers without their side.
+            WindowsVk = (ushort)(vk switch
+            {
+                VirtualKey.LeftShift or VirtualKey.RightShift => VirtualKey.Shift,
+                VirtualKey.LeftControl or VirtualKey.RightControl => VirtualKey.Control,
+                VirtualKey.LeftMenu or VirtualKey.RightMenu => VirtualKey.Menu,
+                _ => vk,
+            }),
+            WindowsChar = windowsChar,
         };
     }
 

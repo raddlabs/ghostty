@@ -74,7 +74,7 @@ internal static unsafe partial class NativeLayout
         }
         {
             InputKey s = default;
-            Size("InputKey", sizeof(InputKey), 32);
+            Size("InputKey", sizeof(InputKey), 40);
             Offset("InputKey.Action", (byte*)&s.Action - (byte*)&s, 0);
             Offset("InputKey.Mods", (byte*)&s.Mods - (byte*)&s, 4);
             Offset("InputKey.ConsumedMods", (byte*)&s.ConsumedMods - (byte*)&s, 8);
@@ -82,6 +82,8 @@ internal static unsafe partial class NativeLayout
             Offset("InputKey.Text", (byte*)&s.Text - (byte*)&s, 16);
             Offset("InputKey.UnshiftedCodepoint", (byte*)&s.UnshiftedCodepoint - (byte*)&s, 24);
             Offset("InputKey.Composing", (byte*)&s.Composing - (byte*)&s, 28);
+            Offset("InputKey.WindowsVk", (byte*)&s.WindowsVk - (byte*)&s, 30);
+            Offset("InputKey.WindowsChar", (byte*)&s.WindowsChar - (byte*)&s, 32);
         }
         {
             Target s = default;

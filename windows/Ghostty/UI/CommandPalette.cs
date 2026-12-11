@@ -189,7 +189,7 @@ internal sealed partial class CommandPalette : UserControl
         // Sorted as on macOS: ":" sorts before a space, so "Focus:" entries
         // come before "Focus Split ...".
         _all = list
-            .OrderBy(c => c.Title.Replace(':', '	'), StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(c => c.Title.Replace(':', '\t'), StringComparer.CurrentCultureIgnoreCase)
             .ToList();
         Filter();
     }

@@ -47,6 +47,24 @@ pub const KeyEvent = struct {
     /// shift+a is "A" in UTF-8 but unshifted would provide 'a'.
     unshifted_codepoint: u21 = 0,
 
+    /// The key as Windows reported it, for win32-input-mode (DEC mode
+    /// 9001). Only the Windows apprt sets it; vk 0 means unknown.
+    win32: Win32 = .{},
+
+    pub const Win32 = struct {
+        /// Virtual-key code (VK_*), from the active keyboard layout.
+        vk: u16 = 0,
+
+        /// Scan code, with 0xE0xx for extended keys.
+        scancode: u16 = 0,
+
+        /// The UTF-16 unit Windows produced (its WM_CHAR), with the
+        /// modifiers applied: 0x01 for ctrl+a, 0x0D for enter. Zero if
+        /// none, or for text that needs a surrogate pair (then utf8 is
+        /// used instead).
+        char: u16 = 0,
+    };
+
     /// Returns the effective modifiers for this event. The effective
     /// modifiers are the mods that should be considered for keybindings.
     pub fn effectiveMods(self: KeyEvent) Mods {

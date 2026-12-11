@@ -92,6 +92,7 @@ pub const Action = union(Key) {
     restore_cursor,
     modify_key_format: ansi.ModifyKeyFormat,
     mouse_shift_capture: bool,
+    win32_input_mode: bool,
     protected_mode_off,
     protected_mode_iso,
     protected_mode_dec,
@@ -204,6 +205,7 @@ pub const Action = union(Key) {
             "restore_cursor",
             "modify_key_format",
             "mouse_shift_capture",
+            "win32_input_mode",
             "protected_mode_off",
             "protected_mode_iso",
             "protected_mode_dec",
@@ -2274,6 +2276,10 @@ pub fn Stream(comptime H: type) type {
                     for (input.params) |mode_int| {
                         if (modes.modeFromInt(mode_int, ansi_mode)) |mode| {
                             self.handler.vt(.set_mode, .{ .mode = mode });
+                        } else if (!ansi_mode and mode_int == 9001) {
+                            // win32-input-mode: a flag, not a mode, so it
+                            // stays out of the mode table and snapshots.
+                            self.handler.vt(.win32_input_mode, true);
                         } else {
                             logUnsupportedOnce("unimplemented mode: {}", .{mode_int}, mode_int);
                         }
@@ -2295,6 +2301,8 @@ pub fn Stream(comptime H: type) type {
                     for (input.params) |mode_int| {
                         if (modes.modeFromInt(mode_int, ansi_mode)) |mode| {
                             self.handler.vt(.reset_mode, .{ .mode = mode });
+                        } else if (!ansi_mode and mode_int == 9001) {
+                            self.handler.vt(.win32_input_mode, false);
                         } else {
                             logUnsupportedOnce("unimplemented mode: {}", .{mode_int}, mode_int);
                         }

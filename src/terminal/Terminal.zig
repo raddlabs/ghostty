@@ -146,6 +146,14 @@ flags: packed struct {
     /// rather than terminal state so it is preserved across a full reset.
     resize_pull_scrollback: bool = true,
 
+    /// win32-input-mode (DEC private mode 9001): send keys as Win32 key
+    /// events (CSI Vk;Sc;Uc;Kd;Cs;Rc _). Windows' ConPTY sets it once, at
+    /// startup, so it is pty configuration rather than program state and
+    /// is preserved across a full reset; otherwise keys would fall back to
+    /// VT for the rest of the session. It's a flag rather than a mode so
+    /// the mode table and its snapshot layout stay as upstream's.
+    win32_input: bool = false,
+
     /// True if the terminal is in a password entry mode. This is set
     /// to true based on termios state. This is set
     /// to true based on termios state.
@@ -5948,6 +5956,7 @@ pub fn fullReset(self: *Terminal) void {
         // This is configuration based on the pty rather than terminal
         // state, so a terminal reset must not change it.
         .resize_pull_scrollback = self.flags.resize_pull_scrollback,
+        .win32_input = self.flags.win32_input,
 
         .xt_checksum = self.default_xt_checksum,
     };

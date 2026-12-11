@@ -37,6 +37,10 @@ pub const Options = struct {
     /// Kitty keyboard protocol flags.
     kitty_flags: KittyFlags = .disabled,
 
+    /// Terminal DEC mode 9001 (win32-input-mode). Takes precedence over
+    /// kitty and legacy encoding for events that carry Windows key data.
+    win32_input: bool = false,
+
     /// Determines whether the "option" key on macOS is treated
     /// as "alt" or not. See the Ghostty `macos_option-as-alt` config
     /// docs for a more detailed description of why this is needed.
@@ -49,6 +53,7 @@ pub const Options = struct {
         .alt_esc_prefix = false,
         .modify_other_keys_state_2 = false,
         .kitty_flags = .disabled,
+        .win32_input = false,
         .macos_option_as_alt = .false,
     };
 
@@ -65,6 +70,7 @@ pub const Options = struct {
             .ignore_keypad_with_numlock = t.modes.get(.ignore_keypad_with_numlock),
             .modify_other_keys_state_2 = t.flags.modify_other_keys_2,
             .kitty_flags = t.screens.active.kitty_keyboard.current(),
+            .win32_input = t.flags.win32_input,
 
             // These can't be known from the terminal state.
             .macos_option_as_alt = .false,
@@ -85,6 +91,9 @@ pub fn encode(
     opts: Options,
 ) std.Io.Writer.Error!void {
     //std.log.warn("KEYENCODER event={} opts={}", .{ event, opts });
+    // win32-input-mode wins: ConPTY sets it, and its VT input parser drops
+    // the kitty and modifyOtherKeys sequences the other encoders produce.
+    if (opts.win32_input and event.win32.vk != 0) return try win32(writer, event);
     return if (opts.kitty_flags.int() != 0) try kitty(
         writer,
         event,
@@ -94,6 +103,58 @@ pub fn encode(
         event,
         opts,
     );
+}
+
+/// win32-input-mode (DEC mode 9001): one `CSI Vk;Sc;Uc;Kd;Cs;Rc _` per
+/// key event, which ConPTY turns back into a KEY_EVENT_RECORD. Every event
+/// is sent, releases and lone modifiers included. Text that needs a
+/// surrogate pair is sent as one record per UTF-16 unit.
+fn win32(
+    writer: *std.Io.Writer,
+    event: key.KeyEvent,
+) std.Io.Writer.Error!void {
+    // Mid-composition (preedit) produces nothing; the composed text
+    // arrives with the key that completes it.
+    if (event.composing) return;
+
+    // Control key state, as wincon.h defines it.
+    const m = event.mods;
+    var cs: u16 = 0;
+    if (m.alt) cs |= if (m.sides.alt == .right) 0x0001 else 0x0002; // RIGHT/LEFT_ALT_PRESSED
+    if (m.ctrl) cs |= if (m.sides.ctrl == .right) 0x0004 else 0x0008; // RIGHT/LEFT_CTRL_PRESSED
+    if (m.shift) cs |= 0x0010; // SHIFT_PRESSED
+    if (m.num_lock) cs |= 0x0020; // NUMLOCK_ON
+    if (m.caps_lock) cs |= 0x0080; // CAPSLOCK_ON
+    const sc = event.win32.scancode;
+    if (sc & 0xFF00 == 0xE000) cs |= 0x0100; // ENHANCED_KEY
+
+    const kd: u8 = if (event.action == .release) 0 else 1;
+    const vk = event.win32.vk;
+    const scan = sc & 0xFF;
+
+    if (event.win32.char != 0 or event.utf8.len == 0 or event.action == .release) {
+        try writer.print("\x1b[{};{};{};{};{};1_", .{ vk, scan, event.win32.char, kd, cs });
+        return;
+    }
+
+    // Text without a single UTF-16 unit from Windows: send each unit.
+    var it = (std.unicode.Utf8View.init(event.utf8) catch {
+        try writer.print("\x1b[{};{};0;{};{};1_", .{ vk, scan, kd, cs });
+        return;
+    }).iterator();
+    while (it.nextCodepoint()) |cp| {
+        var units: [2]u16 = undefined;
+        const n: usize = if (cp < 0x10000) one: {
+            units[0] = @intCast(cp);
+            break :one 1;
+        } else two: {
+            const v = cp - 0x10000;
+            units[0] = @intCast(0xD800 + (v >> 10));
+            units[1] = @intCast(0xDC00 + (v & 0x3FF));
+            break :two 2;
+        };
+        for (units[0..n]) |u| try writer.print("\x1b[{};{};{};{};{};1_", .{ vk, scan, u, kd, cs });
+    }
 }
 
 /// Perform Kitty keyboard protocol encoding of the key event.
@@ -1245,6 +1306,100 @@ test "KittySequence: special mods and event" {
     };
     try seq.encode(&writer);
     try testing.expectEqualStrings("\x1B[1;2:3A", writer.buffered());
+}
+
+test "win32: ctrl+shift+a, press and release" {
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    const ev: key.KeyEvent = .{
+        .key = .key_a,
+        .mods = .{ .ctrl = true, .shift = true },
+        .utf8 = "A",
+        .win32 = .{ .vk = 0x41, .scancode = 0x1e, .char = 0x01 },
+    };
+    try encode(&writer, ev, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[65;30;1;1;24;1_", writer.buffered());
+
+    writer = .fixed(&buf);
+    var rel = ev;
+    rel.action = .release;
+    try encode(&writer, rel, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[65;30;1;0;24;1_", writer.buffered());
+}
+
+test "win32: beats kitty flags" {
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try encode(&writer, .{
+        .key = .tab,
+        .mods = .{ .ctrl = true },
+        .win32 = .{ .vk = 0x09, .scancode = 0x0f, .char = 0x09 },
+    }, .{ .win32_input = true, .kitty_flags = .{ .disambiguate = true } });
+    try testing.expectEqualStrings("\x1b[9;15;9;1;8;1_", writer.buffered());
+}
+
+test "win32: extended key, right ctrl, lone modifier" {
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    // Right ctrl + Up: ENHANCED_KEY (0x100) | RIGHT_CTRL_PRESSED (0x4).
+    try encode(&writer, .{
+        .key = .arrow_up,
+        .mods = .{ .ctrl = true, .sides = .{ .ctrl = .right } },
+        .win32 = .{ .vk = 0x26, .scancode = 0xe048 },
+    }, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[38;72;0;1;260;1_", writer.buffered());
+
+    // Shift on its own is sent too (legacy sends nothing).
+    writer = .fixed(&buf);
+    try encode(&writer, .{
+        .key = .shift_left,
+        .mods = .{ .shift = true },
+        .win32 = .{ .vk = 0x10, .scancode = 0x2a },
+    }, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[16;42;0;1;16;1_", writer.buffered());
+}
+
+test "win32: surrogate pair is two records" {
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try encode(&writer, .{
+        .utf8 = "\u{1F47B}",
+        .win32 = .{ .vk = 0xE7, .scancode = 0 },
+    }, .{ .win32_input = true });
+    try testing.expectEqualStrings("\x1b[231;0;55357;1;0;1_\x1b[231;0;56443;1;0;1_", writer.buffered());
+}
+
+test "win32: composing sends nothing; no vk falls back to legacy" {
+    var buf: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buf);
+    try encode(&writer, .{
+        .composing = true,
+        .utf8 = "e",
+        .win32 = .{ .vk = 0x45, .scancode = 0x12 },
+    }, .{ .win32_input = true });
+    try testing.expectEqualStrings("", writer.buffered());
+
+    writer = .fixed(&buf);
+    try encode(&writer, .{ .key = .key_a, .utf8 = "a" }, .{ .win32_input = true });
+    try testing.expectEqualStrings("a", writer.buffered());
+}
+
+test "win32: CSI ?9001 h/l, and the flag survives a full reset" {
+    var t: Terminal = try .init(testing.io, testing.allocator, .{ .cols = 10, .rows = 2 });
+    defer t.deinit(testing.allocator);
+    var s = t.vtStream();
+    defer s.deinit();
+
+    s.nextSlice("\x1b[?9001h");
+    try testing.expect(Options.fromTerminal(&t).win32_input);
+    t.fullReset();
+    try testing.expect(Options.fromTerminal(&t).win32_input);
+    s.nextSlice("\x1b[?9001l");
+    try testing.expect(!Options.fromTerminal(&t).win32_input);
+
+    // The ANSI (non-private) mode 9001 is something else.
+    s.nextSlice("\x1b[9001h");
+    try testing.expect(!Options.fromTerminal(&t).win32_input);
 }
 
 test "kitty: plain text" {
