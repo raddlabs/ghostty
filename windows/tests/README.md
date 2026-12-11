@@ -23,6 +23,8 @@ pwsh windows/tests/actiontest.ps1
 | `confirmtest.ps1` | Close confirmations for splits, tab groups and session end, busy and idle (#34) |
 | `configerrortest.ps1` | The configuration errors window at startup and on reload; Reload and Ignore; none for a clean config (#35) |
 | `exitbartest.ps1` | The child-exited bar for fast non-zero, normal and slow non-zero exits; a key closes the pane (#36) |
+| `clipboardtest.ps1` | Unsafe-paste dialog, `copy-on-select = primary` with `paste_from_selection`, `copy_to_clipboard`, OSC 52 write and read (saves and restores the clipboard) (#27) |
+| `linktest.ps1` | Ctrl+click on OSC 8 links: `.bat` and UNC are blocked (the `.bat` doesn't run), other schemes ask (#37) |
 | `tabmovetest.ps1` | `move_tab_to_new_window`: splits, scrollback and live shells move, and the shells survive closing the original window (#28) |
 
 `launch.ps1` starts the Debug build and prints its PID. `gt.ps1 <pid> <command>...` sends pipe commands; a `sleep <ms>` argument waits instead of sending. Prefix a command with `w=N ` to target window N (in creation order) instead of the focused one. In `text`, write `
