@@ -109,7 +109,14 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
             var tab = _tabs.FirstOrDefault(t => ReferenceEquals(t.Item, _tabView.SelectedItem));
             if (tab is not null && tab != ActiveTab) Activate(tab);
         };
-        _tabView.TabItemsChanged += (_, _) => SyncTabOrder();
+        _tabView.TabItemsChanged += (_, _) =>
+        {
+            SyncTabOrder();
+            // The tab strip's width changes with the tab count while the
+            // TabView's does not: refresh the pass-through regions once
+            // layout has settled.
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, UpdateDragRegions);
+        };
         _tabView.TabTearOutWindowRequested += OnTabTearOutWindowRequested;
         _tabView.TabTearOutRequested += OnTabTearOutRequested;
         _tabView.ExternalTornOutTabsDropping += (_, e) => e.AllowDrop = true;
@@ -642,7 +649,23 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         }
 
         AddFor(_menuButton);
-        AddFor(_tabView);
+        // Only the tabs and the + button pass clicks through: the empty
+        // strip after them must stay a caption, so it drags, snaps and
+        // double-click maximises like the rest of the title bar.
+        var tabs = FindPart(_tabView, "TabContainer");
+        var add = FindPart(_tabView, "AddButton");
+        if (tabs is null && add is null) AddFor(_tabView);
+        else
+        {
+            if (tabs is not null) AddFor(tabs);
+            if (add is not null) AddFor(add);
+            if (!_tabPartsHooked && tabs is not null)
+            {
+                // Tab widths also change on resize and as titles change.
+                tabs.SizeChanged += (_, _) => UpdateDragRegions();
+                _tabPartsHooked = true;
+            }
+        }
         try
         {
             var source = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
@@ -662,6 +685,33 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         // of the two on both sides so it stays centred and trims instead.
         double side = Math.Max(_menuButton.ActualWidth + 8, Math.Max(right, 140));
         _titleText.Margin = new Thickness(side, 0, side, 0);
+    }
+
+    bool _tabPartsHooked;
+
+    static FrameworkElement? FindPart(DependencyObject root, string name)
+    {
+        int n = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && fe.Name == name) return fe;
+            if (FindPart(child, name) is { } found) return found;
+        }
+        return null;
+    }
+
+    /// <summary>Title bar regions as registered with the system, for the
+    /// test pipe: pass-through and caption rectangles in client pixels.</summary>
+    public object TitleBarRegions()
+    {
+        var source = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        static object R(RectInt32 r) => new { x = r.X, y = r.Y, w = r.Width, h = r.Height };
+        return new
+        {
+            passthrough = source.GetRegionRects(NonClientRegionKind.Passthrough).Select(R).ToArray(),
+            caption = source.GetRegionRects(NonClientRegionKind.Caption).Select(R).ToArray(),
+        };
     }
 
     // ---- Window events -------------------------------------------------------

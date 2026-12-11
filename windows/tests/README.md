@@ -18,6 +18,7 @@ pwsh windows/tests/actiontest.ps1
 | `cursortest.ps1` | Pointer hiding while typing, and the pointer shape over a link (#30) |
 | `openconfigtest.ps1` | Ctrl+, creates and opens the config file in a throwaway APPDATA (#30, #35) |
 | `menusplittest.ps1` | Splitting and closing from the context menu; the new split gets focus (#38) |
+| `hittesttest.ps1` | Title bar regions: the menu, tabs and + button pass clicks through, and the empty strip stays draggable with 1 and with 12 tabs (#28) |
 | `tabmovetest.ps1` | `move_tab_to_new_window`: splits, scrollback and live shells move, and the shells survive closing the original window (#28) |
 
 `launch.ps1` starts the Debug build and prints its PID. `gt.ps1 <pid> <command>...` sends pipe commands; a `sleep <ms>` argument waits instead of sending. Prefix a command with `w=N ` to target window N (in creation order) instead of the focused one. In `text`, write `

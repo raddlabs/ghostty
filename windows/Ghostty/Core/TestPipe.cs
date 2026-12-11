@@ -144,6 +144,9 @@ internal static class TestPipe
                 if (terminal is null) return Error("no terminal");
                 terminal.SendText(Unescape(arg));
                 return Ok(new { });
+            case "regions":
+                if (window is null) return Error("no window");
+                return Ok(window.TitleBarRegions());
             case "read":
                 if (terminal is null) return Error("no terminal");
                 return Ok(new { text = terminal.ReadViewport() });
