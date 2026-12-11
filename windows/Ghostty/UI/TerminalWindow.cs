@@ -50,6 +50,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         TabWidthMode = TabViewWidthMode.Equal,
         CanReorderTabs = true,
         CanDragTabs = true,
+        CanTearOutTabs = true,
         VerticalAlignment = VerticalAlignment.Bottom,
     };
     readonly Grid _content = new();
@@ -109,6 +110,10 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
             if (tab is not null && tab != ActiveTab) Activate(tab);
         };
         _tabView.TabItemsChanged += (_, _) => SyncTabOrder();
+        _tabView.TabTearOutWindowRequested += OnTabTearOutWindowRequested;
+        _tabView.TabTearOutRequested += OnTabTearOutRequested;
+        _tabView.ExternalTornOutTabsDropping += (_, e) => e.AllowDrop = true;
+        _tabView.ExternalTornOutTabsDropped += OnExternalTornOutTabsDropped;
         _tabView.SizeChanged += (_, _) => UpdateDragRegions();
         _menuButton.SizeChanged += (_, _) => UpdateDragRegions();
         _root.Loaded += (_, _) => UpdateDragRegions();
@@ -147,6 +152,98 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         UpdateTabBarVisibility();
         return terminal;
     }
+
+    // ---- Moving tabs between windows ---------------------------------------------
+    //
+    // A tab's split tree (and the live surfaces in it) is re-parented, not
+    // recreated, so the shells keep running. libghostty only uses the window
+    // handle at surface creation, so a surface may change windows freely.
+
+    /// <summary>Take a tab out of this window without destroying its
+    /// terminals. Closes the window if it was the last tab.</summary>
+    TerminalTab? DetachTab(object item)
+    {
+        var tab = _tabs.FirstOrDefault(t => ReferenceEquals(t.Item, item));
+        if (tab is null) return null;
+        int index = _tabs.IndexOf(tab);
+        _tabs.RemoveAt(index);
+        _tabView.TabItems.Remove(tab.Item);
+        _content.Children.Remove(tab.Host);
+        foreach (var t in tab.Terminals) t.SetOcclusion(false);
+
+        if (_tabs.Count == 0)
+        {
+            // Nothing left: close without destroying the moved terminals.
+            ActiveTab = null;
+            DispatcherQueue.TryEnqueue(Close);
+        }
+        else if (ActiveTab == tab)
+        {
+            ActiveTab = null;
+            Activate(_tabs[Math.Min(index, _tabs.Count - 1)]);
+        }
+        UpdateTabBarVisibility();
+        return tab;
+    }
+
+    /// <summary>Add a tab detached from another window at the given index
+    /// (or after the active tab).</summary>
+    void AdoptTab(TerminalTab from, int index = -1)
+    {
+        var root = SplitTree.RootOf(from.Host);
+        from.Host.Children.Clear();
+        var host = new Grid();
+        host.Children.Add(root);
+        foreach (var t in SplitTree.Leaves(root)) t.Owner = this;
+
+        var item = new TabViewItem { Header = from.Item.Header, IconSource = null };
+        var tab = new TerminalTab { Item = item, Host = host, Focused = from.Focused, TitleOverride = from.TitleOverride, Zoomed = from.Zoomed };
+        if (index < 0 || index > _tabs.Count)
+            index = ActiveTab is null ? _tabs.Count : _tabs.IndexOf(ActiveTab) + 1;
+        _tabs.Insert(index, tab);
+        _content.Children.Add(host);
+        _tabView.TabItems.Insert(index, item);
+        Activate(tab);
+        UpdateTabBarVisibility();
+    }
+
+    /// <summary>move_tab_to_new_window: the active tab gets its own window.
+    /// Does nothing for the only tab (as on macOS).</summary>
+    void MoveActiveTabToNewWindow()
+    {
+        if (ActiveTab is null || _tabs.Count < 2) return;
+        var tab = DetachTab(ActiveTab.Item);
+        if (tab is null) return;
+        var w = WindowManager.NewEmptyWindow();
+        w.AdoptTab(tab);
+        w.Activate();
+    }
+
+    void OnTabTearOutWindowRequested(TabView sender, TabViewTabTearOutWindowRequestedEventArgs e)
+    {
+        var w = WindowManager.NewEmptyWindow();
+        e.NewWindowId = w.AppWindow.Id;
+    }
+
+    void OnTabTearOutRequested(TabView sender, TabViewTabTearOutRequestedEventArgs e)
+    {
+        var target = WindowManager.All.FirstOrDefault(w => w.AppWindow.Id.Value == e.NewWindowId.Value);
+        if (target is null) return;
+        foreach (var item in e.Items.ToList())
+            if (DetachTab(item) is { } tab) target.AdoptTab(tab);
+    }
+
+    void OnExternalTornOutTabsDropped(TabView sender, TabViewExternalTornOutTabsDroppedEventArgs e)
+    {
+        int index = e.DropIndex;
+        foreach (var item in e.Items.ToList())
+        {
+            var source = WindowManager.All.FirstOrDefault(w => w != this && w.OwnsTabItem(item));
+            if (source?.DetachTab(item) is { } tab) AdoptTab(tab, index++);
+        }
+    }
+
+    bool OwnsTabItem(object item) => _tabs.Any(t => ReferenceEquals(t.Item, item));
 
     void Activate(TerminalTab tab)
     {
@@ -696,6 +793,9 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
                 return true;
             case ActionTag.MoveTab:
                 MoveTab(a.P0);
+                return true;
+            case ActionTag.MoveTabToNewWindow:
+                MoveActiveTabToNewWindow();
                 return true;
             case ActionTag.NewSplit:
                 {

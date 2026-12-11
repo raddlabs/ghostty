@@ -117,10 +117,20 @@ internal static class TestPipe
 
     static string Execute(string line)
     {
+        // "w=N <command>" runs a command against window N (in creation
+        // order) instead of the focused window.
+        TerminalWindow? pinned = null;
+        if (line.StartsWith("w=") && line.IndexOf(' ') is > 2 and var wsp &&
+            int.TryParse(line[2..wsp], out var wi))
+        {
+            if (wi < 0 || wi >= WindowManager.All.Count) return Error($"no window {wi}");
+            pinned = WindowManager.All[wi];
+            line = line[(wsp + 1)..];
+        }
         int sp = line.IndexOf(' ');
         var cmd = sp < 0 ? line : line[..sp];
         var arg = sp < 0 ? "" : line[(sp + 1)..];
-        var window = WindowManager.Focused;
+        var window = pinned ?? WindowManager.Focused;
         var terminal = window?.FocusedTerminal;
 
         switch (cmd)

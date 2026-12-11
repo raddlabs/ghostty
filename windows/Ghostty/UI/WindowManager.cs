@@ -27,6 +27,15 @@ internal sealed partial class WindowManager : IAppActions
         return w;
     }
 
+    /// <summary>A window with no tabs yet, for a tab moved from another
+    /// window. The caller adds a tab and activates it.</summary>
+    public static TerminalWindow NewEmptyWindow()
+    {
+        var w = new TerminalWindow();
+        Windows.Add(w);
+        return w;
+    }
+
     public static void SetFocused(TerminalWindow w) => _focused = w;
 
     public static void Closed(TerminalWindow w)
