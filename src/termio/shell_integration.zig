@@ -16,6 +16,7 @@ pub const Shell = enum {
     elvish,
     fish,
     nushell,
+    powershell,
     zsh,
 };
 
@@ -71,6 +72,12 @@ pub fn setup(
             command,
             resource_dir,
             env,
+        ),
+
+        .powershell => try setupPowerShell(
+            alloc_arena,
+            command,
+            resource_dir,
         ),
 
         .elvish, .fish => xdg: {
@@ -162,8 +169,21 @@ fn detectShell(alloc: Allocator, command: config.Command) !?Shell {
     if (std.mem.eql(u8, "fish", exe)) return .fish;
     if (std.mem.eql(u8, "nu", exe)) return .nushell;
     if (std.mem.eql(u8, "zsh", exe)) return .zsh;
+    if (isPowerShell(exe)) return .powershell;
 
     return null;
+}
+
+/// pwsh (PowerShell 7+) or powershell (Windows PowerShell 5.1), with or
+/// without ".exe" and in any case, since Windows file names are
+/// case-insensitive.
+fn isPowerShell(exe: []const u8) bool {
+    const name = if (std.ascii.endsWithIgnoreCase(exe, ".exe"))
+        exe[0 .. exe.len - ".exe".len]
+    else
+        exe;
+    return std.ascii.eqlIgnoreCase(name, "pwsh") or
+        std.ascii.eqlIgnoreCase(name, "powershell");
 }
 
 test detectShell {
@@ -183,6 +203,12 @@ test detectShell {
 
     try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "bash -c 'command'" }));
     try testing.expectEqual(.bash, try detectShell(alloc, .{ .shell = "\"/a b/bash\"" }));
+
+    try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "pwsh" }));
+    try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "pwsh.exe" }));
+    try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "PowerShell.EXE" }));
+    try testing.expectEqual(.powershell, try detectShell(alloc, .{ .shell = "pwsh -NoLogo" }));
+    try testing.expect(try detectShell(alloc, .{ .shell = "pwsh-preview" }) == null);
 }
 
 /// Set up the shell integration features environment variable.
@@ -623,6 +649,179 @@ test "bash: missing resources" {
 /// It is also saved in the `GHOSTTY_SHELL_INTEGRATION_XDG_DIR` variable
 /// so that the shell can refer to it and safely remove this directory
 /// from `XDG_DATA_DIRS` when integration is complete.
+/// PowerShell has no startup hook we can point at a file without
+/// touching the user's profile, so start it as
+/// `<exe> <args> -NoExit -Command ". '<script>'"`: the profile loads first,
+/// then our script wraps whatever prompt it set. The result is a direct
+/// (argv) command because the Windows shell form splits on whitespace and
+/// the script path may contain spaces.
+///
+/// Returns null (no integration) for arguments that make the session
+/// non-interactive or run something else: -Command, -File,
+/// -EncodedCommand, -CommandWithArgs, -NonInteractive, -Version, -Help, or
+/// a positional argument (a script file).
+fn setupPowerShell(
+    alloc: Allocator,
+    command: config.Command,
+    resource_dir: []const u8,
+) !?config.Command {
+    const script_path = try std.fs.path.join(alloc, &.{
+        resource_dir, "shell-integration", "powershell", "ghostty.ps1",
+    });
+    if (std.Io.Dir.openFileAbsolute(global.io(), script_path, .{})) |file| {
+        file.close(global.io());
+    } else |err| {
+        log.warn("unable to open {s}: {}", .{ script_path, err });
+        return null;
+    }
+
+    var args: std.ArrayList([:0]const u8) = .empty;
+    var iter = try command.argIterator(alloc);
+    defer iter.deinit();
+
+    const exe = iter.next() orelse return null;
+    try args.append(alloc, try alloc.dupeSentinel(u8, exe, 0));
+
+    var no_exit = false;
+    while (iter.next()) |arg| {
+        const name = powerShellParam(arg) orelse return null;
+        if (name.len >= 3 and isPowerShellParam(name, "noexit", "")) no_exit = true;
+        if (powerShellRefuses(name)) return null;
+        try args.append(alloc, try alloc.dupeSentinel(u8, arg, 0));
+        if (powerShellTakesValue(name)) {
+            const value = iter.next() orelse return null;
+            try args.append(alloc, try alloc.dupeSentinel(u8, value, 0));
+        }
+    }
+
+    // Single-quoted PowerShell string: a quote is escaped by doubling it.
+    var source: std.ArrayList(u8) = .empty;
+    try source.appendSlice(alloc, ". '");
+    for (script_path) |c| {
+        if (c == '\'') try source.append(alloc, '\'');
+        try source.append(alloc, c);
+    }
+    try source.append(alloc, '\'');
+
+    if (!no_exit) try args.append(alloc, "-NoExit");
+    try args.append(alloc, "-Command");
+    try args.append(alloc, try alloc.dupeSentinel(u8, source.items, 0));
+
+    return .{ .direct = try args.toOwnedSlice(alloc) };
+}
+
+/// The parameter name of a PowerShell command-line argument ("-NoLogo" ->
+/// "NoLogo", "/nop" -> "nop"; compared case-insensitively), or null if it
+/// isn't a parameter (a positional argument, which PowerShell runs as a
+/// file).
+fn powerShellParam(arg: []const u8) ?[]const u8 {
+    if (arg.len < 2) return null;
+    if (arg[0] != '-' and arg[0] != '/') return null;
+    return arg[1..];
+}
+
+/// PowerShell accepts any unambiguous prefix of a parameter name, so
+/// "-com" is -Command. `alias` is an extra short form ("" for none).
+fn isPowerShellParam(name: []const u8, full: []const u8, alias: []const u8) bool {
+    if (alias.len > 0 and std.ascii.eqlIgnoreCase(name, alias)) return true;
+    return name.len >= 1 and name.len <= full.len and
+        std.ascii.eqlIgnoreCase(name, full[0..name.len]);
+}
+
+fn powerShellRefuses(name: []const u8) bool {
+    // Single letters PowerShell maps on its own: -c (Command), -f (File),
+    // -e (EncodedCommand), -v (Version), -h / -? (Help).
+    if (name.len == 1) return switch (std.ascii.toLower(name[0])) {
+        'c', 'f', 'e', 'v', 'h', '?' => true,
+        else => false,
+    };
+    const refused = [_][2][]const u8{
+        .{ "command", "" },
+        .{ "commandwithargs", "cwa" },
+        .{ "encodedcommand", "ec" },
+        .{ "file", "" },
+        .{ "noninteractive", "noni" },
+        .{ "version", "" },
+        .{ "help", "" },
+    };
+    for (refused) |r| if (isPowerShellParam(name, r[0], r[1])) return true;
+    // Too long to be anything we know: refuse rather than guess.
+    return name.len > 32;
+}
+
+fn powerShellTakesValue(name: []const u8) bool {
+    const with_value = [_][2][]const u8{
+        .{ "executionpolicy", "ep" },
+        .{ "workingdirectory", "wd" },
+        .{ "windowstyle", "w" },
+        .{ "settingsfile", "sf" },
+        .{ "configurationname", "config" },
+        .{ "configurationfile", "" },
+        .{ "custompipename", "" },
+        .{ "inputformat", "if" },
+        .{ "outputformat", "of" },
+    };
+    for (with_value) |v| {
+        // Needs at least two letters to tell these apart from the
+        // switches (-noexit, -nologo, -noprofile, ...).
+        if (name.len >= 2 and isPowerShellParam(name, v[0], v[1])) return true;
+        if (v[1].len > 0 and std.ascii.eqlIgnoreCase(name, v[1])) return true;
+    }
+    return false;
+}
+
+test "powershell" {
+    const testing = std.testing;
+
+    var arena = ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var res: TmpResourcesDir = try .init(.powershell);
+    defer res.deinit();
+
+    const script = try std.fs.path.join(alloc, &.{ res.path, "shell-integration", "powershell", "ghostty.ps1" });
+    const source = try std.mem.concat(alloc, u8, &.{ ". '", script, "'" });
+
+    {
+        const command = try setupPowerShell(alloc, .{ .shell = "pwsh.exe" }, res.path);
+        const argv = command.?.direct;
+        try testing.expectEqual(4, argv.len);
+        try testing.expectEqualStrings("pwsh.exe", argv[0]);
+        try testing.expectEqualStrings("-NoExit", argv[1]);
+        try testing.expectEqualStrings("-Command", argv[2]);
+        try testing.expectEqualStrings(source, argv[3]);
+    }
+
+    {
+        // Switches and parameters with values are kept, in order.
+        const command = try setupPowerShell(
+            alloc,
+            .{ .direct = &.{ "pwsh", "-NoLogo", "-ExecutionPolicy", "Bypass", "-wd", "C:\\a b", "-NoExit" } },
+            res.path,
+        );
+        const argv = command.?.direct;
+        try testing.expectEqual(9, argv.len);
+        try testing.expectEqualStrings("-NoLogo", argv[1]);
+        try testing.expectEqualStrings("Bypass", argv[3]);
+        try testing.expectEqualStrings("C:\\a b", argv[5]);
+        try testing.expectEqualStrings("-NoExit", argv[6]);
+        try testing.expectEqualStrings("-Command", argv[7]);
+    }
+
+    // Non-interactive or "run something else" forms get no integration.
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh -c Get-Date" }, res.path) == null);
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh -Com Get-Date" }, res.path) == null);
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh -File x.ps1" }, res.path) == null);
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh -ec AAAA" }, res.path) == null);
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh -NonInteractive" }, res.path) == null);
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh script.ps1" }, res.path) == null);
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh /c dir" }, res.path) == null);
+
+    // No script, no integration.
+    try testing.expect(try setupPowerShell(alloc, .{ .shell = "pwsh" }, "/nonexistent") == null);
+}
+
 fn setupXdgDataDirs(
     alloc: Allocator,
     resource_dir: []const u8,
@@ -1039,6 +1238,10 @@ const TmpResourcesDir = struct {
         switch (shell) {
             .bash => try tmp_dir.dir.writeFile(std.testing.io, .{
                 .sub_path = "shell-integration/bash/ghostty.bash",
+                .data = "",
+            }),
+            .powershell => try tmp_dir.dir.writeFile(std.testing.io, .{
+                .sub_path = "shell-integration/powershell/ghostty.ps1",
                 .data = "",
             }),
             else => {},

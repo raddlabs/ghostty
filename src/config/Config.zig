@@ -2949,7 +2949,9 @@ else
 ///
 ///   * `detect` - Detect the shell based on the filename.
 ///
-///   * `bash`, `elvish`, `fish`, `nushell`, `zsh` - Use this specific shell injection scheme.
+///   * `bash`, `elvish`, `fish`, `nushell`, `powershell`, `zsh` - Use this
+///     specific shell injection scheme. `powershell` covers both PowerShell 7+
+///     (`pwsh`) and Windows PowerShell 5.1 (`powershell`).
 ///
 /// The default value is `detect`.
 @"shell-integration": ShellIntegration = .detect,
@@ -8925,6 +8927,7 @@ pub const ShellIntegration = enum {
     elvish,
     fish,
     nushell,
+    powershell,
     zsh,
 };
 

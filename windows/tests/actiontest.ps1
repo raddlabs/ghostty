@@ -7,7 +7,7 @@ function Act($id) { (St $id).windows[0].activeTab }
 function Panes($id) { $t = (St $id).windows[0]; $p = $t.tabs[$t.activeTab].panes; "$($p.Count):" + (($p | % { [int]$_.focused }) -join '') }
 $results = [System.Collections.Generic.List[string]]::new()
 function Check($name, $got, $want) { $ok = "$got" -eq "$want"; $results.Add(("{0,-4} {1,-44} got={2} want={3}" -f ($(if ($ok) {'PASS'} else {'FAIL'})), $name, $got, $want)) }
-function Run-Steps($id, [string[]]$c) { & "$S\gt.ps1" $id @c "sleep 900" | Out-Null }
+function Run-Steps($id) { & "$S\gt.ps1" $id @args "sleep 900" | Out-Null }
 
 $id = & "$S\launch.ps1" -AppArgs @('--confirm-close-surface=false')
 try {

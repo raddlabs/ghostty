@@ -409,6 +409,8 @@ internal static class TestPipe
                 surface = x.Surface != 0,
                 frames = x.Stats.Frames,
                 needsConfirm = x.NeedsConfirmQuit,
+                commandsFinished = x.CommandsFinished,
+                lastExitCode = x.LastExitCode,
                 mouseShape = x.MouseShape.ToString(),
                 cursorHidden = Controls.Cursors.Hidden,
                 grid = x.Grid(),

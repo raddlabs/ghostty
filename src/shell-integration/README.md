@@ -94,6 +94,29 @@ source /Applications/Ghostty.app/Contents/Resources/ghostty/shell-integration/nu
 use ghostty *
 ```
 
+### PowerShell
+
+Automatic PowerShell shell integration covers PowerShell 7+ (`pwsh`) and
+Windows PowerShell 5.1 (`powershell`). Ghostty starts the shell as
+`<shell> <args> -NoExit -Command ". '<resources>/shell-integration/powershell/ghostty.ps1'"`,
+so the user's profile loads first and the script wraps whatever `prompt`
+function it defined (prompt themes included). Arguments that make the session
+non-interactive or run something else (`-Command`, `-File`, `-EncodedCommand`,
+`-CommandWithArgs`, `-NonInteractive`, or a script path) disable the automatic
+integration.
+
+The script emits OSC 133 prompt and command marks, OSC 7 (`file:///C:/path`)
+and, with the `title` feature, OSC 2. It wraps PSReadLine's
+`PSConsoleHostReadLine` to mark where command output starts.
+
+It can also be sourced manually from `$PROFILE`:
+
+```powershell
+if ($env:GHOSTTY_RESOURCES_DIR) {
+    . "$env:GHOSTTY_RESOURCES_DIR/shell-integration/powershell/ghostty.ps1"
+}
+```
+
 ### Zsh
 
 Automatic [Zsh](https://www.zsh.org/) integration works by temporarily setting

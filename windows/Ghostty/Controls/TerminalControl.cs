@@ -179,6 +179,11 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         G.SurfaceSetSize(Surface, w, h);
     }
 
+    /// <summary>Commands the shell reported finished (OSC 133;D), and the
+    /// last one's exit code (-1 if none was reported).</summary>
+    public int CommandsFinished { get; private set; }
+    public int LastExitCode { get; private set; } = -1;
+
     /// <summary>The last pointer shape libghostty asked for.</summary>
     public MouseShape MouseShape { get; private set; } = MouseShape.Text;
 
@@ -314,6 +319,13 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
 
             case ActionTag.ShowChildExited:
                 ProcessExited = true;
+                return Owner.HandleSurfaceAction(this, a);
+
+            case ActionTag.CommandFinished:
+                // ghostty_action_command_finished_s: int16 exit_code (-1 if
+                // none was reported), then uint64 duration in nanoseconds.
+                CommandsFinished++;
+                LastExitCode = (short)(a.U0 & 0xffff);
                 return Owner.HandleSurfaceAction(this, a);
 
             default:
