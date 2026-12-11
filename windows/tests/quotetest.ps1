@@ -45,9 +45,11 @@ try {
 } finally {
   if ($id) { Stop-Process -Id $id -Force -EA 0 }
   # The copied cmd outlives Ghostty (its console host goes, it lingers).
-  Get-Process | ? { $_.Path -and $_.Path.StartsWith($dir) } | Stop-Process -Force -EA 0
-  Start-Sleep -Milliseconds 500
-  Remove-Item $dir -Recurse -Force -EA 0
+  for ($i = 0; $i -lt 10 -and (Test-Path $dir); $i++) {
+    Get-Process | ? { $_.Path -and $_.Path.StartsWith($dir) } | Stop-Process -Force -EA 0
+    Start-Sleep -Milliseconds 500
+    Remove-Item $dir -Recurse -Force -EA 0
+  }
   Remove-Item $printer -Force -EA 0
 }
 $results
