@@ -81,9 +81,8 @@ function global:prompt {
     $bel = [char]7
     $out = ''
 
-    # Without PSReadLine (Windows PowerShell under the default Restricted
-    # policy can't load it) nothing sees the command start, so learn that a
-    # command ran from the history instead.
+    # Without PSReadLine (removed, or failing to load) nothing sees the
+    # command start, so learn that a command ran from the history instead.
     if (-not $state.OriginalReadLine) {
         $last = Get-History -Count 1
         if ($last -and $last.Id -ne $state.LastHistoryId) {

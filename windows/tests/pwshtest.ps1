@@ -18,10 +18,9 @@ $id = & "$S\launch.ps1" -AppArgs $launchArgs
 try {
   Run-Steps $id "sleep 3000"
   Check "no integration error printed" ([bool]((J $id "read").text -match 'cannot be loaded|integration failed')) False
-  # Windows PowerShell under the default Restricted policy can't load
-  # PSReadLine (in any terminal); the integration then falls back to
-  # history and OSC 133;I: prompts, busy detection and the directory work,
-  # but nothing sends 133;C, so no exit codes and no command title.
+  # Without PSReadLine the integration falls back to history and OSC 133;I:
+  # prompts, busy detection and the directory work, but nothing sends
+  # 133;C, so no exit codes and no command title.
   $psrl = -not ((J $id "read").text -match 'Cannot load PSReadline')
   $p = Pane $id
   Check "idle prompt: no close confirmation" $p.needsConfirm False
