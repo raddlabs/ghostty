@@ -335,6 +335,8 @@ internal static class TestPipe
                     default: return Error($"unknown mouse action {parts[0]}");
                 }
             }
+            case "unhandled":
+                return Ok(new { unhandled = UI.WindowManager.Unhandled.ToArray() });
             case "windowmenu":
                 return Ok(new { items = UI.WindowMenu.Describe() });
             case "menuclose":

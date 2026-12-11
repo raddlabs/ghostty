@@ -169,14 +169,32 @@ internal static partial class WindowMenu
         }
     }
 
-    /// <summary>Actions for features the Windows port doesn't have yet
-    /// (or dropped): their menu items are disabled and the command palette
-    /// leaves them out.</summary>
-    public static bool Available(string action) =>
-        !(action.StartsWith("check_for_updates", StringComparison.Ordinal)
-          || action.StartsWith("toggle_quick_terminal", StringComparison.Ordinal)
-          || action.StartsWith("inspector", StringComparison.Ordinal)
-          || action.StartsWith("toggle_secure_input", StringComparison.Ordinal));
+    /// <summary>Actions whose app side the Windows port doesn't have yet
+    /// (or dropped), keyed by action name without its parameter. Their menu
+    /// items are disabled and the command palette leaves them out. Keep in
+    /// step with windows/ACTIONS.md.</summary>
+    static readonly HashSet<string> Unavailable =
+    [
+        "check_for_updates",        // #71
+        "toggle_quick_terminal",    // #47
+        "inspector",                // #59
+        "toggle_secure_input",      // dropped (#1)
+        "start_search",             // #48 search overlay
+        "end_search",
+        "navigate_search",
+        "search_selection",
+        "undo",                     // #60
+        "redo",
+        "prompt_tab_title",         // #61
+        "prompt_surface_title",
+        "toggle_visibility",        // #65
+    ];
+
+    public static bool Available(string action)
+    {
+        int colon = action.IndexOf(':');
+        return !Unavailable.Contains(colon < 0 ? action : action[..colon]);
+    }
 
     /// <summary>The menu as data (for tests): each item's menu, title,
     /// shortcut text and whether it's enabled.</summary>

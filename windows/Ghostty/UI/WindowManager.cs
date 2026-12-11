@@ -269,6 +269,9 @@ internal sealed partial class WindowManager : IAppActions
 
     static readonly HashSet<ActionTag> _unhandled = [];
 
+    /// <summary>Actions libghostty asked for that the app didn't handle (for tests).</summary>
+    public static IEnumerable<string> Unhandled => _unhandled.Select(t => t.ToString());
+
     /// <summary>GOTO_WINDOW: activate the next or previous window, in
     /// creation order, wrapping around.</summary>
     static bool GotoWindow(TerminalWindow? from, bool next)
