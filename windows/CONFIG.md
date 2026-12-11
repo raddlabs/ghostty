@@ -15,7 +15,7 @@ with `windows-` and sit in one block in `src/config/Config.zig`, after the
 
 | macOS option | On Windows |
 |---|---|
-| `macos-titlebar-style` | The Windows title bar always holds the tabs (WinUI `TabView`). Hiding it is `window-decoration` (window chrome, #28). |
+| `macos-titlebar-style` | The Windows title bar always holds the tabs (WinUI `TabView`). `window-decoration = none` hides the title bar and frame. |
 | `macos-window-buttons` | Windows draws its own caption buttons. Use `window-decoration`. |
 | `macos-option-as-alt` | Not needed. Alt is always Alt; AltGr (right Alt, or Ctrl+Alt on many layouts) produces the layout's characters. |
 | `macos-hidden` | The tray icon and background mode (#54). |
@@ -26,6 +26,7 @@ with `windows-` and sit in one block in `src/config/Config.zig`, after the
 | `macos-secure-input` | Dropped. Windows has no secure keyboard entry mode. |
 | `macos-icon` and related | Dropped. The app uses Ghostty's icon. |
 | `macos-dock-drop-behavior` | "Open with Ghostty" (#68). |
+| `window-decoration` | `none` hides the title bar and frame (and with them the tabs; switch tabs with the keyboard). `auto`, `client` and `server` all keep the Windows frame. |
 | `background-blur` | No effect on Windows. Use `windows-backdrop = acrylic`. |
 
 ## Defaults that differ on Windows

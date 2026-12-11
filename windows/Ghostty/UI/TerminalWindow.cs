@@ -131,9 +131,11 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
         Closed += OnClosed;
 
         GhosttyHost.ConfigChanged += ApplyTheme;
+        GhosttyHost.ConfigChanged += ApplyDecorationConfig;
         _uiSettings.ColorValuesChanged += OnColorValuesChanged;
         SessionEnd.Attach(this);
         ApplyTheme();
+        ApplyDecorationConfig();
         ApplyInitialSize();
     }
 
@@ -462,6 +464,20 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
 
     public bool HasDecorations => AppWindow.Presenter is OverlappedPresenter { HasTitleBar: true };
 
+    string? _decorationConfig;
+
+    /// <summary>window-decoration: `none` hides the title bar and frame;
+    /// `auto`, `client` and `server` keep them (Windows always draws its own
+    /// frame). Applied at startup and when a reload changes the value, so a
+    /// reload doesn't undo toggle_window_decorations otherwise.</summary>
+    void ApplyDecorationConfig()
+    {
+        var value = GhosttyHost.GetString("window-decoration") ?? "auto";
+        if (value == _decorationConfig) return;
+        _decorationConfig = value;
+        if (HasDecorations != (value != "none")) ToggleDecorations();
+    }
+
     /// <summary>SET_WINDOW_THEME: 0 config, 1 system, 2 light, 3 dark.</summary>
     public void SetWindowTheme(int theme)
     {
@@ -788,6 +804,7 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
     void OnClosed(object sender, WindowEventArgs args)
     {
         GhosttyHost.ConfigChanged -= ApplyTheme;
+        GhosttyHost.ConfigChanged -= ApplyDecorationConfig;
         _uiSettings.ColorValuesChanged -= OnColorValuesChanged;
         foreach (var t in _tabs) foreach (var x in t.Terminals.ToList()) x.Destroy();
         _tabs.Clear();
