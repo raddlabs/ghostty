@@ -170,7 +170,9 @@ internal static partial class WindowMenu
         if (terminal is null) return;
         if (!terminal.PerformBindingAction(action))
             GhosttyHost.Log($"binding action failed: {action}");
-        terminal.FocusTerminal();
+        // The action may have moved focus (a new split or tab); restore
+        // keyboard focus to what the window now considers focused.
+        (window.FocusedTerminal ?? terminal).FocusTerminal();
     }
 
     static void OpenHelp() =>

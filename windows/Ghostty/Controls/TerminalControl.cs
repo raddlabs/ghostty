@@ -179,6 +179,9 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         G.SurfaceSetSize(Surface, w, h);
     }
 
+    /// <summary>The last pointer shape libghostty asked for.</summary>
+    public MouseShape MouseShape { get; private set; } = MouseShape.Text;
+
     /// <summary>The bell rang and the surface has not been focused or typed
     /// into since (bell-features = title shows a bell).</summary>
     public bool Bell { get; private set; }
@@ -282,7 +285,8 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
                 return true;
 
             case ActionTag.MouseShape:
-                ProtectedCursor = Cursors.For((MouseShape)a.I0);
+                MouseShape = (MouseShape)a.I0;
+                ProtectedCursor = Cursors.For(MouseShape);
                 return true;
 
             case ActionTag.MouseVisibility:
@@ -577,7 +581,10 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
                 mi.Click += (_, _) =>
                 {
                     if (!PerformBindingAction(action)) GhosttyHost.Log($"binding action failed: {action}");
-                    FocusTerminal();
+                    // Return focus to whatever the window now considers
+                    // focused: a new split, not this pane.
+                    var window = UI.WindowManager.All.FirstOrDefault(w => w.Hwnd == Owner.Hwnd);
+                    (window?.FocusedTerminal ?? this).FocusTerminal();
                 };
             }
             menu.Items.Add(mi);

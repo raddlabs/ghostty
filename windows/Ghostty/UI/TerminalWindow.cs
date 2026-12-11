@@ -479,6 +479,8 @@ internal sealed partial class TerminalWindow : Window, ITerminalOwner
     {
         bool active = args.WindowActivationState != WindowActivationState.Deactivated;
         IsActive = active;
+        // Never leave the pointer hidden over other apps.
+        if (!active) Ghostty.Controls.Cursors.SetHidden(false);
         if (active)
         {
             WindowManager.SetFocused(this);

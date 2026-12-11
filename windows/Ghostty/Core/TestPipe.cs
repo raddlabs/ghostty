@@ -393,6 +393,8 @@ internal static class TestPipe
                 focused = t.Focused == x,
                 surface = x.Surface != 0,
                 frames = x.Stats.Frames,
+                mouseShape = x.MouseShape.ToString(),
+                cursorHidden = Controls.Cursors.Hidden,
                 grid = x.Grid(),
                 width = Math.Round(x.ActualWidth),
                 height = Math.Round(x.ActualHeight),

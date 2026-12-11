@@ -15,6 +15,9 @@ pwsh windows/tests/actiontest.ps1
 | `mousetest.ps1` | Selection, the context menu's Copy and Paste (saves and restores the clipboard) (#26) |
 | `mousetest2.ps1` | Scrolling, and SGR mouse reports through `vtecho.ps1` (#26) |
 | `ffmtest.ps1` | focus-follows-mouse on and off, and middle-click paste (#26) |
+| `cursortest.ps1` | Pointer hiding while typing, and the pointer shape over a link (#30) |
+| `openconfigtest.ps1` | Ctrl+, creates and opens the config file in a throwaway APPDATA (#30, #35) |
+| `menusplittest.ps1` | Splitting and closing from the context menu; the new split gets focus (#38) |
 
 `launch.ps1` starts the Debug build and prints its PID. `gt.ps1 <pid> <command>...` sends pipe commands; a `sleep <ms>` argument waits instead of sending.
 
