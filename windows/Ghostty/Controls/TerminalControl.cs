@@ -66,7 +66,10 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
         IsDoubleTapEnabled = false;
         HorizontalContentAlignment = HorizontalAlignment.Stretch;
         VerticalContentAlignment = VerticalAlignment.Stretch;
-        Content = _panel;
+        // The swapchain panel, with the child-exited bar and the renderer
+        // overlay layered over it.
+        _layers.Children.Add(_panel);
+        Content = _layers;
         ApplyBackground();
 
         Loaded += OnLoaded;
@@ -183,6 +186,100 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
     /// last one's exit code (-1 if none was reported).</summary>
     public int CommandsFinished { get; private set; }
     public int LastExitCode { get; private set; } = -1;
+
+    // ---- Child-exited bar and renderer overlay (#36) ---------------------------
+
+    readonly Grid _layers = new();
+    Border? _exitBar;
+    FrameworkElement? _unhealthy;
+
+    /// <summary>The child-exited bar's text, if shown (for tests).</summary>
+    public string? ExitMessage { get; private set; }
+    public bool ExitError { get; private set; }
+    public bool RendererHealthy { get; private set; } = true;
+
+    /// <summary>
+    /// The bottom bar macOS shows when the process exits
+    /// (ChildExitedMessageBar): red when the exit was abnormal (non-zero or
+    /// within abnormal-command-exit-runtime). It hides while the pointer is
+    /// over it so the last line stays readable. Any key closes the pane.
+    /// </summary>
+    void ShowChildExited(uint code, ulong runtimeMs)
+    {
+        uint threshold = GhosttyHost.GetUInt("abnormal-command-exit-runtime", 250);
+        bool error = code != 0 || runtimeMs <= threshold;
+        string text = runtimeMs <= threshold
+            ? $"Process exited after {FormatRuntime(runtimeMs)}. Press any key to close the terminal."
+            : "Process exited. Press any key to close the terminal.";
+        ExitMessage = text;
+        ExitError = error;
+
+        if (_exitBar is not null) _layers.Children.Remove(_exitBar);
+        var bg = GhosttyHost.GetColor("background") ?? new ConfigColor { R = 0x28, G = 0x2c, B = 0x34 };
+        var fg = GhosttyHost.GetColor("foreground") ?? new ConfigColor { R = 0xff, G = 0xff, B = 0xff };
+        var bar = new Border
+        {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Padding = new Thickness(8, 4, 8, 4),
+            Background = new SolidColorBrush(error
+                ? Windows.UI.Color.FromArgb(0x80, 0xff, 0x3b, 0x30)
+                : Windows.UI.Color.FromArgb(0xf0, bg.R, bg.G, bg.B)),
+            Child = new TextBlock
+            {
+                Text = text,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, fg.R, fg.G, fg.B)),
+            },
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(bar, text);
+        bar.PointerEntered += (_, _) => bar.Opacity = 0;
+        bar.PointerExited += (_, _) => bar.Opacity = 1;
+        _exitBar = bar;
+        _layers.Children.Add(bar);
+    }
+
+    static string FormatRuntime(ulong ms) => ms switch
+    {
+        < 1000 => $"{ms} ms",
+        < 60_000 => $"{ms / 1000.0:0.#} sec",
+        _ => $"{ms / 60_000.0:0.#} min",
+    };
+
+    /// <summary>RENDERER_HEALTH: cover the pane with the Mac's message while
+    /// the renderer is failing; remove it when it recovers.</summary>
+    public void SetRendererHealthy(bool healthy)
+    {
+        RendererHealthy = healthy;
+        if (healthy)
+        {
+            if (_unhealthy is not null) _layers.Children.Remove(_unhealthy);
+            _unhealthy = null;
+            return;
+        }
+        if (_unhealthy is not null) return;
+        var panel = new StackPanel
+        {
+            MaxWidth = 380,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        panel.Children.Add(new TextBlock { Text = "Oh, no. 😭", FontSize = 24 });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "The renderer has failed. This is usually due to exhausting available GPU memory. Please free up available resources.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var cover = new Grid
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xe6, 0x1e, 0x1e, 0x1e)),
+            RequestedTheme = ElementTheme.Dark,
+        };
+        cover.Children.Add(panel);
+        _unhealthy = cover;
+        _layers.Children.Add(cover);
+    }
 
     /// <summary>The last pointer shape libghostty asked for.</summary>
     public MouseShape MouseShape { get; private set; } = MouseShape.Text;
@@ -318,8 +415,24 @@ internal sealed partial class TerminalControl : UserControl, ITerminalSurfaceHos
                 return true;
 
             case ActionTag.ShowChildExited:
-                ProcessExited = true;
-                return Owner.HandleSurfaceAction(this, a);
+                {
+                    ProcessExited = true;
+                    // ghostty_surface_message_childexited_s: uint32
+                    // exit_code, then uint64 timetime_ms (runtime).
+                    uint code = a.U0;
+                    ulong runtimeMs = a.Q1;
+                    // As on macOS: a zero runtime means the process never
+                    // ran (an exit on launch); let libghostty print its own
+                    // message then.
+                    if (runtimeMs == 0) return false;
+                    ShowChildExited(code, runtimeMs);
+                    Owner.HandleSurfaceAction(this, a);
+                    return true;
+                }
+
+            case ActionTag.RendererHealth:
+                SetRendererHealthy(a.I0 == 0);
+                return true;
 
             case ActionTag.CommandFinished:
                 // ghostty_action_command_finished_s: int16 exit_code (-1 if

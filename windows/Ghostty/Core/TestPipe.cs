@@ -144,6 +144,12 @@ internal static class TestPipe
                 if (terminal is null) return Error("no terminal");
                 terminal.SendText(Unescape(arg));
                 return Ok(new { });
+            case "renderer-health":
+                // renderer-health <healthy|unhealthy>: drive the RENDERER_HEALTH
+                // handler (a real failure can't be produced on demand).
+                if (terminal is null) return Error("no terminal");
+                terminal.SetRendererHealthy(arg != "unhealthy");
+                return Ok(new { healthy = terminal.RendererHealthy });
             case "regions":
                 if (window is null) return Error("no window");
                 return Ok(window.TitleBarRegions());
@@ -409,6 +415,9 @@ internal static class TestPipe
                 surface = x.Surface != 0,
                 frames = x.Stats.Frames,
                 needsConfirm = x.NeedsConfirmQuit,
+                exitMessage = x.ExitMessage,
+                exitError = x.ExitError,
+                rendererHealthy = x.RendererHealthy,
                 commandsFinished = x.CommandsFinished,
                 lastExitCode = x.LastExitCode,
                 mouseShape = x.MouseShape.ToString(),
